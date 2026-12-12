@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.11-5"
-AGENT_LABEL="v0.6.5"
+AGENT_VERSION="2026.12.13-1"
+AGENT_LABEL="v0.6.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -218,7 +218,19 @@ auto_link(){
   return 1
 }
 ensure_linked(){
-  while [ -z "$DEVICE_TOKEN" ]; do auto_link || sleep 30; done
+  while [ -z "$DEVICE_TOKEN" ]; do date +%s > "$BASE/.loop_at"; auto_link || sleep 30; done
+}
+# Watchdog (Dec 13: a member's agent stayed "online" in the DENG menu for 15 h while its main loop sent no heartbeat, so
+# the phone vanished from the website and no update could reach it). The loop stamps .loop_at every round; when the
+# stamp is 20 min old the agent is frozen: kill it (and what it waits on) and start a fresh one.
+agent_watchdog(){ local me=$$ self="$0"
+  ( trap '' HUP; while kill -0 "$me" 2>/dev/null; do sleep 60; local a n; a=$(cat "$BASE/.loop_at" 2>/dev/null); n=$(date +%s)
+      [[ "$a" =~ ^[0-9]+$ ]] || continue
+      if [ $((n - a)) -gt 1200 ]; then
+        say "Agent froze ($(( (n - a) / 60 )) min without a round); starting it again"
+        local c; for c in $(pgrep -P "$me" 2>/dev/null); do [ "$c" = "$BASHPID" ] || kill -9 "$c" 2>/dev/null; done; kill -9 "$me" 2>/dev/null; sleep 2; rm -f "$PIDFILE" "$BASE/cmd.fifo"
+        date +%s > "$BASE/.loop_at"; nohup bash "$self" < /dev/null >> "$BASE/agent.log" 2>&1 & exit 0
+      fi; done ) &
 }
 
 # ---------- status ----------
@@ -2392,7 +2404,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f
   echo "phone up   : $(awk '{printf "%dh %dm", $1/3600, ($1%3600)/60}' /proc/uptime 2>/dev/null)"
   echo "agent      : ${AGENT_LABEL:-?} ($AGENT_VERSION), pid $$, worker ${WORKER:-?}"
   echo "termux tool: $(tool_label) ($(tool_ver)), $([ -f "$TOOL" ] && echo "file present" || echo "FILE MISSING") $TOOL"
-  echo "server     : $SERVER, last heartbeat HTTP ${HTTP:-?}, no key: ${NOKEY:-0}"
+  echo "server     : $SERVER, last heartbeat HTTP ${HTTP:-?}, no key: ${NOKEY:-0}, last round $(( $(date +%s) - $(cat "$BASE/.loop_at" 2>/dev/null || date +%s) ))s ago"
   echo; echo "===== PHONE ====="
   for p in ro.product.manufacturer ro.product.model ro.build.version.release ro.build.version.sdk ro.product.cpu.abi; do echo "$p = $(getprop "$p" 2>/dev/null)"; done
   echo "termux     : ${TERMUX_VERSION:-?}, user $(id -un 2>/dev/null) ($(id -u 2>/dev/null)), root: $(root 'id -u' 2>/dev/null | head -1)"
@@ -2720,7 +2732,9 @@ loop(){
   local sid; while read -r sid; do [ -n "$sid" ] && SENT[$sid]=1; done < <(tail -n 100 "$BASE/taken_ids" 2>/dev/null)
   local tick=0 st body rev c id
   load_apps; hb_install; ensure_tesseract &
+  agent_watchdog
   while true; do
+    date +%s > "$BASE/.loop_at"
     load_apps
     [ "${APPS[*]}" = "${APPSIG-}" ] || { [ -n "${APPSIG+x}" ] && LAST_REV=-1; APPSIG="${APPS[*]}"; }   # clones added/removed: re-sync scripts + link to them now
     if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; scan_users; fi
