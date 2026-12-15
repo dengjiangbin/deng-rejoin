@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.16-1"
-AGENT_LABEL="v0.6.7"
+AGENT_VERSION="2026.12.16-2"
+AGENT_LABEL="v0.6.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2740,6 +2740,9 @@ loop(){
     rm -rf "$BASE/.dgkpause" "$BASE/.keytest" "$BASE/.keyproven" "$BASE/.kw" 2>/dev/null; rm -f "${C616_CFG%/*}/hold"/* 2>/dev/null
     mkdir -p "$BASE/.dgkpause" 2>/dev/null; : > "$BASE/.kw.v1"; fi
   command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock 2>/dev/null || true
+  # Nyalakan grid otomatis bila cloud phone ini bisa menata clone (Android 10 / Android 12+). code616 punya penanda
+  # sendiri, jadi hanya berjalan sekali dan tidak pernah melawan pilihan pengguna sesudahnya.
+  [ -f "$HOME/code616.sh" ] && ( timeout 25 bash "$HOME/code616.sh" --grid-autoset </dev/null >/dev/null 2>&1 || true ) &
   local FIFO="$BASE/cmd.fifo"; rm -f "$FIFO"; mkfifo -m 600 "$FIFO"
   worker < "$FIFO" & WORKER=$!
   exec 3>"$FIFO"
