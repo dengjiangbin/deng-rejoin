@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.13-1"
-AGENT_LABEL="v0.6.6"
+AGENT_VERSION="2026.12.16-1"
+AGENT_LABEL="v0.6.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -397,6 +397,8 @@ full_bounds(){ local wh w h xml="/data/data/$1/shared_prefs/$1_preferences.xml";
   wh=$(full_wh) || return 1; w=${wh% *}; h=${wh#* }
   root "f='$xml'; [ -f \"\$f\" ] && grep -q 'left\" value=' \"\$f\" || exit 1; o=\$(stat -c %u:%g \"\$f\"); m=\$(stat -c %a \"\$f\")
     sed -i -e 's/left\" value=\"[^\"]*\"/left\" value=\"0\"/g' -e 's/top\" value=\"[^\"]*\"/top\" value=\"0\"/g' -e 's/right\" value=\"[^\"]*\"/right\" value=\"$w\"/g' -e 's/bottom\" value=\"[^\"]*\"/bottom\" value=\"$h\"/g' \"\$f\" && chown \$o \"\$f\" && chmod \$m \"\$f\"; restorecon \"\$f\" 2>/dev/null; true" >/dev/null 2>&1; }
+# does the clone keep its own window bounds? (no file / no left-top-right-bottom: the clone always opens full screen)
+has_wprefs(){ root "f='/data/data/$1/shared_prefs/$1_preferences.xml'; [ -f \"\$f\" ] && grep -q 'left\" value=' \"\$f\" && grep -q 'bottom\" value=' \"\$f\"" >/dev/null 2>&1; }
 # is the clone set to open full screen? (its window prefs hold the full-screen bounds)
 is_full(){ local wh w h b; wh=$(full_wh) || return 1; w=${wh% *}; h=${wh#* }
   b=$(root "grep -oE '(left|top|right|bottom)\" value=\"[0-9]+' '/data/data/$1/shared_prefs/$1_preferences.xml'" 2>/dev/null | tr -d '"' | sed 's/ value=/=/' | tr '\n' ' ')
@@ -1010,7 +1012,9 @@ kw_tick(){ local now ph P since p q ps age o R gk vt v rest u hold='' any='' sd=
   if q=$(kw_confirmed "$since"); then kw_set phase=ok; kw_holds; rm -f "$KWL" 2>/dev/null
     kwlog "confirmed: ${q##*.} is in game"; say "Delta key works (${q##*.} is in game) — the other Delta clones open one by one."
     if [ -f "$FULLD/$P" ]; then rm -f "$FULLD/$P" 2>/dev/null
-      kw_alive "$P" && is_full "$P" && { kwlog "${P##*.} back from full screen to its grid slot"; ( kw_open "$P" ) >/dev/null 2>&1 & }; fi
+      # only when the grid is on and the clone really keeps window bounds: otherwise reopening cannot move it anywhere and
+      # just restarts a clone that is already in game (seen on an Android 12 phone: the probe was reopened after every check)
+      [ "$(cfg_num GRID_ON 0)" = 1 ] && has_wprefs "$P" && kw_alive "$P" && is_full "$P" && { kwlog "${P##*.} back from full screen to its grid slot"; ( kw_open "$P" ) >/dev/null 2>&1 & }; fi
     return 0; fi
   [ "$(mon_on)" = true ] || return 0           # not started: keep the holds for the next Start, open nothing
   busy_mark "$P"                               # the monitor leaves the probe to us
@@ -2397,7 +2401,7 @@ mem_boost(){ local t; t=$(date +%s)
   [ "$t" -ge "${TRIM_NEXT:-0}" ] && { TRIM_NEXT=$((t+300)); ( mem_sample ) </dev/null >/dev/null 2>&1 & }
   return 0; }
 diag_mask(){ sed -E -e 's/(Bearer |TOKEN=|[Tt]oken[":= ]+)[A-Za-z0-9._-]{8,}/\1<hidden>/g' -e 's/(code=|linkCode=)[A-Za-z0-9_-]+/\1<hidden>/g' -e 's/([A-Za-z0-9_-]{6})[A-Za-z0-9_-]{26,}/\1…/g'; }
-diag_report(){ local L="${C616_CFG%/*}" p f
+diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
   root(){ timeout 25 su -c "$1"; }   # inside the report only: a busy phone can not hold it up
   echo "===== DENG diagnostic report ====="
   echo "phone time : $(date '+%Y-%m-%d %H:%M:%S %Z')"
@@ -2452,6 +2456,19 @@ diag_report(){ local L="${C616_CFG%/*}" p f
     echo "  autoexec .lua found:"
     root "find '/storage/emulated/0/Android/data/$p' '/data/data/$p' -maxdepth 5 -type f -iname '*.lua' -ipath '*autoexec*' 2>/dev/null | head -20" 2>/dev/null
   done
+  echo; echo "===== WINDOWS / GRID ====="
+  echo "grid on    : $(cfg_num GRID_ON 0)   columns: $(cfg_num COLS 0)   orient: $(cfg_num ORIENT 0)   min window dp: $(cfg_num MINDP 0)"
+  echo "screen     : $(root 'wm size' 2>/dev/null | tr '\n' ' ')/ $(root 'wm density' 2>/dev/null | tr '\n' ' ')"
+  echo "freeform   : support=$(root 'settings get global enable_freeform_support' 2>/dev/null)  force_resizable=$(root 'settings get global force_resizable_activities' 2>/dev/null)  feature=$(root 'pm list features' 2>/dev/null | grep -c freeform_window_management)"
+  local acts; acts=$(root 'dumpsys activity activities' 2>/dev/null | grep -E 'Task\{|mode=|windowingMode=|bounds=' | head -n 600)
+  for p in $(root 'pm list packages' 2>/dev/null | sed -n 's/^package://p' | grep -E '^com\.(moons|luarm)\.' | sort -u); do
+    case " $seen_w " in *" $p "*) continue;; esac; seen_w="$seen_w $p"
+    f="/data/data/$p/shared_prefs/${p}_preferences.xml"
+    echo "--- $p : $(root "[ -f '$f' ] && echo 'window prefs file' || echo 'NO window prefs file'" 2>/dev/null) ---"
+    root "grep -oE '<[a-z]+ name=\"(left|top|right|bottom|[A-Za-z_]*([Ff]loat|[Ww]indow|[Ss]ize|[Ww]idth|[Hh]eight)[A-Za-z_]*)\"[^>]*>' '$f'" 2>/dev/null | head -n 12 | sed 's/^/  /'
+    printf '%s\n' "$acts" | awk -v p="$p" '/Task\{/{on=index($0,p)>0} on' | grep -oE '(mode=[a-z]+|windowingMode=[0-9a-z]+|bounds=\[[^]]*\]\[[^]]*\]|mBounds=Rect\([^)]*\))' | head -n 4 | tr '\n' ' ' | sed 's/^/  task: /'; echo
+  done
+  echo "grid lines in the Termux log:"; grep -hE 'Grid|grid|Skip: |XML|floating' "$L"/*.log 2>/dev/null | tail -n 15 | sed 's/^/  /'
   echo; echo "===== INVENTORY ====="
   # the inventory reader in the clones: is it installed, what did it last say, which files did it write
   local d; while IFS= read -r d; do [ -n "$d" ] || continue
