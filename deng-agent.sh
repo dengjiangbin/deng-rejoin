@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.17-2"
-AGENT_LABEL="v0.7.0"
+AGENT_VERSION="2026.12.17-3"
+AGENT_LABEL="v0.7.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2499,6 +2499,15 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] || continue
     root "w=/storage/emulated/0/Android/data/$p/files/gloop/external; ls -la --time-style=+%m-%d_%H:%M \$w/Autoexecute \$w/Workspace 2>/dev/null | grep -i 'deng\\|code616' | sed 's#^#$p: #'; for f in \$w/Workspace/deng_inv_status_*.txt; do [ -f \"\$f\" ] && echo \"status: \$(head -c 1000 \"\$f\")\"; done" 2>/dev/null | head -20
   done
+  echo; echo "===== GAME REMOTES (read-only list written by the in-game reader; newest one) ====="
+  # the game's own remote names, so trade/other features use the real ones instead of guessing (a wrong call can kick)
+  local rf="" ws
+  while IFS= read -r ws; do [ -n "$ws" ] || continue
+    f=$(root "ls -t $ws/deng_remotes_*.txt 2>/dev/null | head -n 1" 2>/dev/null)
+    [ -n "$f" ] && { [ -z "$rf" ] || root "[ '$f' -nt '$rf' ]" >/dev/null 2>&1; } && rf="$f"
+  done < <( { printf '%s\n' "$SD_DIR"; [ "$ARX_N" -gt 0 ] && arx_dirs || printf '%s\n' "$ARX_DIR"; } | sed 's#$#/[Ww]orkspace#'
+            for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] && echo "/storage/emulated/0/Android/data/$p/files/gloop/external/Workspace"; done )
+  if [ -n "$rf" ]; then echo "file: ${rf##*/}"; root "head -c 60000 '$rf'" 2>/dev/null; echo; else echo "none yet (written once per Fish It session, a minute after joining)"; fi
   echo; echo "===== LOGIN STORAGE (read-only; names and sizes only, never values) ====="
   # where each clone keeps its Roblox sign-in, so the Cookie bank can sign clones in later. Nothing is changed or printed from inside.
   for p in "${APPS[@]}"; do
