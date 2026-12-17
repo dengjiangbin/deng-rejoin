@@ -138,6 +138,23 @@ agent_start(){
   nohup bash "$AGENT" >> "$AGLOG" 2>&1 < /dev/null &
   sleep 3
 }
+# Self-heal: a detached loop (one per phone) that keeps the agent alive no matter what. If the agent ever dies —
+# even if a bad release makes it crash on start, the way v0.7.5 did — this restarts it, and pulls the newest agent
+# from GitHub whenever a DIFFERENT build is available. So a dead phone comes back on its own within ~45s, and the
+# instant a fix is published it heals to it — nobody has to reopen DENG. On a bad release with no fix yet it simply
+# keeps retrying (harmless) until the fix lands. Survives the menu closing. One keepalive per phone.
+agent_keepalive(){
+  local lk="$AGDIR/.ka.pid"
+  [ -f "$lk" ] && kill -0 "$(cat "$lk" 2>/dev/null)" 2>/dev/null && return 0   # already running on this phone
+  ( trap '' HUP; echo "$BASHPID" > "$lk"
+    while :; do
+      sleep 45
+      agent_pid >/dev/null 2>&1 && continue          # agent alive → nothing to do
+      fresh "$RAW/deng-agent.sh" "$AGENT" >/dev/null 2>&1   # down → take a newer build if GitHub has one (heals a bad release)
+      agent_start                                    # then (re)start it
+    done ) >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+}
 agent_stop(){ local p; p=$(agent_pid) && kill "$p" 2>/dev/null; rm -f "$AGPID"; }
 agent_name(){ [ -f "$AGCONF" ] && ( NAME=''; . "$AGCONF" 2>/dev/null; printf '%s' "$NAME" ); }
 agent_status(){
@@ -364,6 +381,7 @@ gate
 update_tools
 [ -f "$NOAUTO" ] || autostart_install   # keeps the Termux hook current (it also carries the Auto Start marker)
 agent_start
+agent_keepalive   # keep the agent alive and self-heal from a bad release, without anyone reopening DENG
 kb_fix
 auto_run
 menu
