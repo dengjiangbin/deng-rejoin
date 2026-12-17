@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.18-5"
-AGENT_LABEL="v0.7.8"
+AGENT_VERSION="2026.12.18-6"
+AGENT_LABEL="v0.7.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -336,6 +336,11 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
         else [[ "$ps" =~ ^[0-9]+$ ]] && [ $((now-ps)) -gt 300 ] && st=dc; fi
       fi
     fi
+    # Captcha: a running clone that never gets into the game may be sitting on a Roblox captcha. Only checked while it is
+    # NOT in game (joining / disconnected), at most once a minute; a clone in game is never marked.
+    if [ "$r" = 1 ] && { [ "$st" = joining ] || [ "$st" = dc ]; }; then
+      if cap_check "$pkg" "$ps"; then st=captcha; fi
+    elif [ -e "$CAPD/$pkg" ]; then rm -f "$CAPD/$pkg" "$CAPD/$pkg.ev" 2>/dev/null; fi   # in game / closed: forget it
     # Rejoining: the monitor (or the website's rejoin button) is bringing back a clone that was in the game and dropped,
     # crashed or was closed. Its marker ~/.code616/rj/<pkg> is written when it decides to rejoin and cleared once back in game.
     of="$RJD/$pkg"
@@ -1868,6 +1873,35 @@ inv_upload(){
     [ "$code" = 200 ] && INV_SEEN[$f]=$mt
   done < <([ -n "$cmd" ] && root "$cmd" 2>/dev/null)
   return 0; }
+# ---------- captcha detection ----------
+# Roblox puts a captcha (Arkose Labs FunCaptcha) in front of an account it suspects, and the Roblox client writes that
+# challenge in its own log for this launch. The markers below are captcha-only words; plain "challenge" is not used.
+# probe_status runs in a subshell every few seconds, so the once-a-minute memory lives in small files: $CAPD/<pkg> holds
+# "<checked at> <found 0/1> <clone start>" and $CAPD/<pkg>.ev the last proof written (so the report is not flooded).
+CAP_RE='captcha|arkose|funcaptcha|rblx-challenge'
+CAP_EV="$BASE/.captcha_ev"; CAPD="$BASE/.cap"
+cap_check(){
+  local pkg="$1" since="$2" now hit c found s0 f; now=$(date +%s)
+  allowed "$pkg" || return 1
+  [[ "$since" =~ ^[0-9]+$ ]] || since=$((now - 1800))   # no process start time: only a log written in the last 30 min counts
+  f="$CAPD/$pkg"
+  if [ -f "$f" ]; then read -r c found s0 < "$f" 2>/dev/null
+    # same launch of the clone and checked under a minute ago: reuse the answer
+    if [[ "$c" =~ ^[0-9]+$ ]] && [ "${s0:-}" = "$since" ] && [ $((now - c)) -lt 60 ]; then [ "${found:-0}" = 1 ]; return; fi
+  fi
+  mkdir -p "$CAPD" 2>/dev/null
+  # this launch only: the clone's newest log file, and only if it was written after the clone started
+  hit=$(root "f=\$(ls -t /data/data/$pkg/files/appData/logs/*.log /data/data/$pkg/files/appData/logs/*.txt 2>/dev/null | head -1); [ -n \"\$f\" ] && [ \"\$(stat -c %Y \"\$f\" 2>/dev/null || echo 0)\" -ge $since ] && grep -iE '$CAP_RE' \"\$f\" 2>/dev/null | tail -n 2" 2>/dev/null)
+  if [ -z "$hit" ]; then printf '%s 0 %s\n' "$now" "$since" > "$f" 2>/dev/null; return 1; fi
+  printf '%s 1 %s\n' "$now" "$since" > "$f" 2>/dev/null
+  # proof for the report: the matching log lines, cut short, with anything token-like blanked out (never a cookie)
+  local ev; ev=$(printf '%s' "$hit" | tr -d '\r' | sed -E 's/\.ROBLOSECURITY[^ ;]*/.ROBLOSECURITY=<hidden>/g; s/[A-Za-z0-9_+\/=.-]{40,}/<long>/g' | cut -c1-220)
+  if [ "$(cat "$f.ev" 2>/dev/null)" != "$ev" ]; then printf '%s' "$ev" > "$f.ev" 2>/dev/null
+    { printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$pkg"; printf '%s\n' "$ev" | sed 's/^/    /'; } >> "$CAP_EV" 2>/dev/null
+    tail -n 60 "$CAP_EV" > "$CAP_EV.t" 2>/dev/null && mv -f "$CAP_EV.t" "$CAP_EV" 2>/dev/null
+  fi
+  return 0
+}
 SCRX='{}'
 scan_scripts(){ SCRX=$(local_scripts | awk '{printf "%s\t%s\n", $1, $4}' | jq -Rnc '[inputs | split("\t") | {(.[0]): .[1]}] | add // {}' 2>/dev/null) || SCRX='{}'; [ -n "$SCRX" ] || SCRX='{}'; }
 
@@ -2174,6 +2208,8 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
       rm -f "$_shot" 2>/dev/null
     fi
   } 2>/dev/null
+  echo; echo "===== CAPTCHA (clone log lines that matched) ====="
+  if [ -s "$BASE/.captcha_ev" ]; then tail -n 40 "$BASE/.captcha_ev" 2>/dev/null; else echo "  (no captcha seen)"; fi
   echo; echo "===== AUTO PRIVATE SERVER (recent) ====="
   if [ -f "$BASE/.pslast" ]; then tail -n 20 "$BASE/.pslast" 2>/dev/null; else echo "  (auto private server not used yet)"; fi
   echo; echo "===== LAST DELTA KEY PUSH (trace) ====="; cat "$BASE/.keytrace" 2>/dev/null || echo "  (no push since v4.44)"
