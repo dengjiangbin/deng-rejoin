@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.18-2"
-AGENT_LABEL="v0.7.5"
+AGENT_VERSION="2026.12.18-3"
+AGENT_LABEL="v0.7.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2351,6 +2351,99 @@ update_round(){ local nt=0 na=0
   [ $nt = 0 ] && [ $na = 0 ] && { UPD_UNTIL=0; say "Up to date (agent $AGENT_VERSION, tool $(tool_ver))."; }
   return 0; }
 
+
+# ---------- main loop ----------
+loop(){
+  say "Agent online → $SERVER  (device $DEVICE_ID). Ctrl+C to stop."
+  # One time (from v0.2.7 and older): the old Get-key park also stopped OTHER clones (off + .dgkpause) and never let them
+  # go — that left whole phones on standby. Release those, drop the old test markers; the key watcher (.kw) takes over.
+  if [ ! -f "$BASE/.kw.v1" ]; then local mp
+    for mp in "$BASE/.dgkpause"/*; do [ -f "$mp" ] && off_clear "${mp##*/}"; done
+    rm -rf "$BASE/.dgkpause" "$BASE/.keytest" "$BASE/.keyproven" "$BASE/.kw" 2>/dev/null; rm -f "${C616_CFG%/*}/hold"/* 2>/dev/null
+    mkdir -p "$BASE/.dgkpause" 2>/dev/null; : > "$BASE/.kw.v1"; fi
+  command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock 2>/dev/null || true
+  # Nyalakan grid otomatis bila cloud phone ini bisa menata clone (Android 10 / Android 12+). code616 punya penanda
+  # sendiri, jadi hanya berjalan sekali dan tidak pernah melawan pilihan pengguna sesudahnya.
+  [ -f "$HOME/code616.sh" ] && ( timeout 25 bash "$HOME/code616.sh" --grid-autoset </dev/null >/dev/null 2>&1 || true ) &
+  local FIFO="$BASE/cmd.fifo"; rm -f "$FIFO"; mkfifo -m 600 "$FIFO"
+  worker < "$FIFO" & WORKER=$!
+  exec 3>"$FIFO"
+  trap 'kill $WORKER 2>/dev/null; rm -f "$PIDFILE" "$FIFO"' EXIT
+  declare -A SENT
+  # commands already taken before a restart (an update restarts the agent): never run twice
+  local sid; while read -r sid; do [ -n "$sid" ] && SENT[$sid]=1; done < <(tail -n 100 "$BASE/taken_ids" 2>/dev/null)
+  local tick=0 st body rev c id
+  load_apps; hb_install; ensure_tesseract &
+  agent_watchdog
+  while true; do
+    date +%s > "$BASE/.loop_at"
+    load_apps
+    [ "${APPS[*]}" = "${APPSIG-}" ] || { [ -n "${APPSIG+x}" ] && LAST_REV=-1; APPSIG="${APPS[*]}"; }   # clones added/removed: re-sync scripts + link to them now
+    if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; scan_users; fi
+    if [ -f "$BASE/.update" ]; then read -r UPW_A UPW_T < "$BASE/.update" 2>/dev/null; rm -f "$BASE/.update"; UPD_UNTIL=$(( $(date +%s) + 300 )); UPD_NEXT=0; fi
+    if [ "${UPD_UNTIL:-0}" -gt "$(date +%s)" ] && [ "$(date +%s)" -ge "${UPD_NEXT:-0}" ]; then update_round; fi
+    if [ $((tick % 6)) = 3 ]; then mon_heal; fi
+    worker_guard
+    if [ $((tick % 6)) = 0 ]; then
+      mon_fresh
+      scan_key; scan_users
+      [ -s "$REMOTE" ] && sync_now "$(cat "$REMOTE")"
+      scan_scripts
+    fi
+    tick=$((tick+1))
+    st=$(probe_status)
+    api POST /api/device/heartbeat "$(jq -nc --argjson s "$st" '{status:$s}')"; body=$RESP
+    if [ "$HTTP" = 401 ]; then
+      say 'Phone session ended (password changed?). Re-joining with the start deng login...'
+      DEVICE_TOKEN=''; save_conf; ensure_linked; continue
+    fi
+    hw_pin "$body"
+    if [ "$HTTP" = 200 ] && [ "$(jq -r '.licensed' <<<"$body")" = false ]; then
+      [ "${NOKEY:-0}" = 1 ] || say 'No active key on this cloud phone. Bind a key on the website (Key Panel).'
+      NOKEY=1; LAST_REV=-1
+      # no key: nothing runs, but a diagnostic report can still be asked for
+      while IFS= read -r c; do [ -n "$c" ] || continue; id=$(jq -r '.id' <<<"$c"); [ -n "${SENT[$id]:-}" ] && continue
+        SENT[$id]=1; printf '%s\n' "$id" >> "$BASE/taken_ids"; printf '%s\n' "$c" >&3; done < <(jq -c '.commands[]? | select(.action == "get_logs")' <<<"$body" 2>/dev/null)
+      sleep "$POLL"; continue
+    fi
+    NOKEY=0
+    if [ $((tick % 60)) = 1 ]; then remove_reporter; fi
+    if [ $((tick % 6)) = 5 ]; then mem_boost; fi       # Memory Mode Extreme: zram once per boot + trim every 5 min
+    if [ $((tick % 30)) = 3 ]; then termux_guard; fi   # Termux is never the one Android closes   # old DENG files, now and then
+    if [ $((tick % 2)) = 0 ]; then key_heal; kw_tick; elif [ "$(kw_get phase)" != ok ]; then kw_tick; fi   # ~10s, ~5s while a key check runs: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
+    if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
+    if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
+    if [ $((tick % 2)) = 1 ]; then cookie_check; fi    # check saved cookies from the phone every ~10s; server only returns ones actually due, so new cookies validate almost instantly
+    if [ "$HTTP" = 200 ]; then
+      rev=$(jq -r '.config.rev // -1' <<<"$body")
+      [ "$rev" != "$LAST_REV" ] && pull_and_sync
+      # the newest Start/Stop of this batch is known before any of it runs (two Starts at once = one Start)
+      while IFS=$'\t' read -r id act pl; do grp=$(cmd_group "$act" "$pl")
+        [ -n "$grp" ] && [ "$id" -gt "$(intent_get "$grp")" ] 2>/dev/null && intent_set "$grp" "$id"
+      done < <(jq -r '.commands[]? | [.id, .action, (.payload|tojson)] | @tsv' <<<"$body" 2>/dev/null)
+      while IFS= read -r c; do
+        [ -n "$c" ] || continue
+        id=$(jq -r '.id' <<<"$c"); [ -n "${SENT[$id]:-}" ] && continue
+        SENT[$id]=1; printf '%s\n' "$id" >> "$BASE/taken_ids"
+        act=$(jq -r '.action' <<<"$c")
+        if [ "$act" = get_logs ] || [ "$act" = update_agent ]; then
+          # never queued behind a long Start: a report and an update request run right away, on their own
+          ( say "→ $act (#$id)"; pl=$(jq -c '.payload' <<<"$c"); res=$(run_command "$act" "$pl"); rc=$?
+            api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')" ) &
+        elif [ "$act" = stop_all ] || [ "$act" = stop_clone ]; then
+          # a Stop does not wait behind a Start: it cuts the Start off (whole phone) and runs right away
+          ( [ "$act" = stop_all ] && start_cut; : > "$BASE/.cmd_at"; load_conf; load_apps; say "→ $act (#$id)"
+            pl=$(jq -c '.payload' <<<"$c"); res=$(run_command "$act" "$pl"); rc=$?; : > "$BASE/.cmd_at"
+            api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')" ) &
+        elif [ "$act" = start_all ] && start_busy; then   # Start pressed again while it is still opening clones: one Start is enough
+          api POST /api/device/ack "$(jq -nc --argjson id "$id" '{id:$id,ok:true,result:"already starting"}')"
+        else printf '%s\n' "$c" >&3; fi
+        [ "$(wc -l < "$BASE/taken_ids" 2>/dev/null || echo 0)" -gt 300 ] && { tail -n 100 "$BASE/taken_ids" > "$BASE/taken_ids.t" && mv -f "$BASE/taken_ids.t" "$BASE/taken_ids"; }
+      done < <(jq -c '.commands[]?' <<<"$body")
+    fi
+    _w=0; while [ $_w -lt $((POLL*4)) ] && [ ! -f "$BASE/.rescan" ]; do sleep 0.25; _w=$((_w+1)); done   # a key/package save wakes the loop: new status goes out ~instantly
+  done
+}
 
 main(){
   load_conf
