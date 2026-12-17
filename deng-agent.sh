@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.17-5"
-AGENT_LABEL="v0.7.3"
+AGENT_VERSION="2026.12.18-1"
+AGENT_LABEL="v0.7.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1985,28 +1985,49 @@ session_clone(){
 }
 # Option B capture: read a clone's LIVE on-device cookie (born from a real login on this phone) and bank it.
 # That cookie rotates back into any clone on this same phone with no password, because the device matches.
-cookie_capture(){
-  local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
+# capture ONE clone's on-device cookie into the bank. Prints a one-line result; returns 0 only when a cookie is banked.
+capture_one(){
+  local pkg="$1"; allowed "$pkg" || { echo "${pkg##*.}: unknown clone"; return 1; }
   local SQ; SQ=$(command -v sqlite3 2>/dev/null); [ -n "$SQ" ] || { pkg install -y sqlite >/dev/null 2>&1; SQ=$(command -v sqlite3 2>/dev/null); }
-  [ -n "$SQ" ] || { echo 'need sqlite3'; return 1; }
+  [ -n "$SQ" ] || { echo "${pkg##*.}: need sqlite3"; return 1; }
   local T="/data/data/$pkg/app_webview/Default/Cookies"
-  root "[ -e '$T' ]" 2>/dev/null || { echo "no cookie store in ${pkg##*.} (log it in first)"; return 1; }
+  root "[ -e '$T' ]" 2>/dev/null || { echo "${pkg##*.}: not logged in (no cookie store)"; return 1; }
   local me W ck; me=$(id -u); W="$HOME/.ckcap.db"
   rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
   root "cp '$T' '$W' 2>/dev/null; cp '$T-wal' '$W-wal' 2>/dev/null; cp '$T-journal' '$W-journal' 2>/dev/null; chown $me:$me '$W' '$W-wal' '$W-journal' 2>/dev/null; chmod 600 '$W' '$W-wal' '$W-journal' 2>/dev/null" 2>/dev/null
   ck=$("$SQ" "$W" "select value from cookies where host_key='.roblox.com' and name='.ROBLOSECURITY' order by length(value) desc limit 1" 2>/dev/null)
   rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
-  [ "${#ck}" -gt 50 ] || { echo "${pkg##*.} has no account cookie (log it in first)"; return 1; }
+  [ "${#ck}" -gt 50 ] || { echo "${pkg##*.}: not logged in (no account cookie)"; return 1; }
   local who uid uname udisp
   who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
   uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null); udisp=$(jq -r '.displayName // empty' <<<"$who" 2>/dev/null)
-  [ -n "$uid" ] || { echo "cookie in ${pkg##*.} not valid ($(jq -r '.errors[0].message // "no auth"' <<<"$who" 2>/dev/null))"; return 1; }
+  [ -n "$uid" ] || { echo "${pkg##*.}: cookie not valid ($(jq -r '.errors[0].message // "no auth"' <<<"$who" 2>/dev/null))"; return 1; }
   local resp; resp=$(curl -sS -m 20 -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' \
     -d "$(jq -nc --arg c "$ck" --argjson i "${uid:-null}" --arg n "$uname" --arg d "${udisp:-$uname}" '{cookie:$c,id:$i,name:$n,display:$d}')" \
     "$SERVER/api/device/cookie-capture" 2>/dev/null)
   if jq -e '.ok' <<<"$resp" >/dev/null 2>&1; then
-    echo "banked $uname ($uid) from ${pkg##*.}$(jq -e '.dup' <<<"$resp" >/dev/null 2>&1 && echo ' (already had it, now tagged on-device)')"
-  else echo "capture save failed: $(jq -r '.error // "?"' <<<"$resp" 2>/dev/null)"; fi
+    echo "${pkg##*.}: banked $uname ($uid)$(jq -e '.dup' <<<"$resp" >/dev/null 2>&1 && echo ' (already had it, re-tagged)')"; return 0
+  fi
+  echo "${pkg##*.}: save failed: $(jq -r '.error // "?"' <<<"$resp" 2>/dev/null)"; return 1
+}
+# Capture cookies into the bank. One clone (pkg = a package), or EVERY logged-in clone on this phone (pkg empty or "all").
+# The website fires "all" at one phone (whole phone) or at every phone of the account (all accounts); each phone sweeps
+# itself here. A clone that is not logged in is skipped, never counted as banked; only real cookies go to the bank.
+cookie_capture(){
+  local pkg="$1"
+  if [ -z "$pkg" ] || [ "$pkg" = all ]; then
+    load_apps
+    [ ${#ALLPK[@]} -gt 0 ] || { echo 'no Roblox clones on this phone'; return 1; }
+    local p ok=0 n=0 seen=" " out="" r
+    for p in "${ALLPK[@]}"; do
+      case "$seen" in *" $p "*) continue;; esac; seen="$seen$p "; n=$((n+1))
+      r=$(capture_one "$p"); [ $? = 0 ] && ok=$((ok+1))
+      out="$out$r"$'\n'
+    done
+    printf '%s' "$out"; echo "banked $ok of $n clone(s) on this phone"
+    return 0
+  fi
+  capture_one "$pkg"
 }
 # Fully-API Quick Sign-in — NO app UI, NO screen reading. The agent itself runs Roblox's Quick Login protocol for an
 # empty clone, presenting the CLONE's OWN device id (its RBXEventTrackerV2 browser id) on create + login so Roblox
