@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.17-1"
-AGENT_LABEL="v0.6.9"
+AGENT_VERSION="2026.12.17-2"
+AGENT_LABEL="v0.7.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1222,7 +1222,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  local nop=0 DELAY budget mins
                  for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; nop=$((nop+1)); busy_mark "$p"; done
                  DELAY=$(clone_delay); budget=$(( 240 + nop * (DELAY + 90) ))
-                 [ "$budget" -lt 900 ] && budget=900; [ "$budget" -gt 7200 ] && budget=7200
+                 [ "$budget" -lt 900 ] && budget=900   # grows with the clone count: no fixed ceiling cuts a big phone short
                  rm -f "$BASE/.start.cut" "$BASE/.start.out"
                  # The staggered open can run far longer than any single command (a big launch delay x many clones kept
                  # Start cut off at a few clones). So it runs on its own and we answer right away; the monitor keeps
