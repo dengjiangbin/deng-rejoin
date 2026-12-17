@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.18-4"
-AGENT_LABEL="v0.7.7"
+AGENT_VERSION="2026.12.18-5"
+AGENT_LABEL="v0.7.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -99,7 +99,7 @@ target_json(){ case "$1" in
     pj\|*) local r=${1#pj|}; jq -nc --arg p "${r%%|*}" --arg j "${r#*|}" '{place:$p,job:$j}';;
     *) printf '{}';;
   esac; }
-clone_delay(){ local d; d=$(cfg_get DELAY); [[ "$d" =~ ^[0-9]{1,3}$ ]] && printf '%s' "$((10#$d))" || printf '25'; }
+clone_delay(){ local d; d=$(cfg_get DELAY); if [[ "$d" =~ ^[0-9]{1,4}$ ]]; then d=$((10#$d)); ((d>3600)) && d=3600; printf '%s' "$d"; else printf '25'; fi; }
 root(){ su -c "$1"; }
 need_root(){ root id 2>/dev/null | grep -q 'uid=0' || { say 'Root not active — allow Termux in Magisk/SU.'; return 1; }; }
 
