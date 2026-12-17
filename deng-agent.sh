@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.16-2"
-AGENT_LABEL="v0.6.8"
+AGENT_VERSION="2026.12.17-1"
+AGENT_LABEL="v0.6.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1152,6 +1152,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
   case "$action" in
     start_all) # the same Start as the Termux menu: grid for every clone, each opened into its private server, monitor on
                load_apps; exec_map
+               start_busy && start_cut   # a Start already opening clones in the background: cut it, this press starts fresh
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
                # the key is re-checked with one clone. For 2 min every other Delta clone is held even if it was in game a
                # moment ago (it is about to be closed). A link already waiting for its key is left alone.
@@ -1187,16 +1188,28 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                    for p in "${APPS[@]}"; do off_mark "$p"; root "am force-stop '$p'" >/dev/null 2>&1; done; sleep 2
                  fi
                  t0=$(date +%s); sleep 1
-                 ( DELAY=$(clone_delay); n=0; first=1
+                 local nop=0 DELAY mins
+                 for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; root "pidof '$p'" >/dev/null 2>&1 && continue; nop=$((nop+1)); done
+                 DELAY=$(clone_delay)
+                 # Opens the clones that are not running yet, one per launch delay. Runs on its own (the batch can
+                 # outlast any single command), so we answer right away; a self-deadline ends it if it ever stalls.
+                 ( dl=$(( $(date +%s) + 240 + nop * (DELAY + 90) )); n=0; first=1
                    for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; root "pidof '$p'" >/dev/null 2>&1 && continue
+                     [ "$(date +%s)" -ge "$dl" ] && break
                      [ $first = 1 ] || sleep "$DELAY"; first=0
                      # stopped with its own ■ while this Start was opening the others: stays closed
                      [ -f "$OFFD/$p" ] && [ "$(stat -c %Y "$OFFD/$p" 2>/dev/null || echo 0)" -gt "$t0" ] && continue
                      off_clear "$p"; rm -f "${C616_CFG%/*}/rjlog/$p"; url=$(want_url "$p")
                      [ -n "$url" ] || { busy_mark "$p"; clear_cache "$p"; }
                      if [ -n "$url" ]; then rejoin_one "$p" "$url"; else open_one "$p"; fi && { n=$((n+1)); echo "$n" > "$BASE/.start.n"; }
-                   done ) &
-                 echo $! > "$BASE/.start.pid"; wait "$(cat "$BASE/.start.pid")" 2>/dev/null; rm -f "$BASE/.start.pid"
+                   done ) >/dev/null 2>&1 &
+                 echo $! > "$BASE/.start.pid"
+                 for _ in 1 2 3 4 5 6 7 8; do start_busy || break; sleep 1; done
+                 if start_busy; then
+                   mins=$(( (nop * (DELAY + 90) + 59) / 60 ))
+                   echo "opening $nop clone$([ "$nop" = 1 ] || echo s), one every ${DELAY}s — all up in about ${mins} min; the monitor keeps them in game"; return 0
+                 fi
+                 rm -f "$BASE/.start.pid"
                  [ -f "$BASE/.start.cut" ] && { rm -f "$BASE/.start.cut"; echo 'stopped by Stop'; return 1; }
                  n=$(cat "$BASE/.start.n" 2>/dev/null || echo 0); rm -f "$BASE/.start.n"
                  [ "$n" -gt 0 ] 2>/dev/null && { echo "started $n clone$([ "$n" = 1 ] || echo s)"; return 0; }
@@ -1206,14 +1219,23 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  local sp=0; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop '$p'" >/dev/null 2>&1; sp=1; }; done; [ "$sp" = 1 ] && sleep 2
                fi
                if [ -f "$HOME/code616.sh" ] && timeout 20 bash "$HOME/code616.sh" --caps 2>/dev/null </dev/null | grep -q '^start:1'; then
-                 for p in "${APPS[@]}"; do busy_mark "$p"; done
-                 local t0; t0=$(date +%s); sleep 1
-                 timeout 900 bash "$HOME/code616.sh" --start-quiet </dev/null > "$BASE/.start.out" 2>&1 & echo $! > "$BASE/.start.pid"
-                 wait "$(cat "$BASE/.start.pid")" 2>/dev/null; rm -f "$BASE/.start.pid"
-                 # a clone stopped with its own ■ while the Start was still opening the others stays closed
-                 for p in "${APPS[@]}"; do [ -f "$OFFD/$p" ] && [ "$(stat -c %Y "$OFFD/$p" 2>/dev/null || echo 0)" -gt "$t0" ] && root "am force-stop '$p'" >/dev/null 2>&1; done
-                 out=$(sed 's/\x1b\[[0-9;]*[A-Za-z]//g' "$BASE/.start.out" 2>/dev/null | tr -d '\r')
+                 local nop=0 DELAY budget mins
+                 for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; nop=$((nop+1)); busy_mark "$p"; done
+                 DELAY=$(clone_delay); budget=$(( 240 + nop * (DELAY + 90) ))
+                 [ "$budget" -lt 900 ] && budget=900; [ "$budget" -gt 7200 ] && budget=7200
+                 rm -f "$BASE/.start.cut" "$BASE/.start.out"
+                 # The staggered open can run far longer than any single command (a big launch delay x many clones kept
+                 # Start cut off at a few clones). So it runs on its own and we answer right away; the monitor keeps
+                 # every clone up afterwards. stdout/stderr go to a file, so this child does not hold the reply open.
+                 timeout "$budget" bash "$HOME/code616.sh" --start-quiet </dev/null > "$BASE/.start.out" 2>&1 & echo $! > "$BASE/.start.pid"
+                 for _ in 1 2 3 4 5 6 7 8; do start_busy || break; sleep 1; done
+                 if start_busy; then
+                   mins=$(( (nop * (DELAY + 90) + 59) / 60 ))
+                   echo "opening $nop clone$([ "$nop" = 1 ] || echo s), one every ${DELAY}s — all up in about ${mins} min; the monitor keeps them in game"; return 0
+                 fi
+                 rm -f "$BASE/.start.pid"
                  [ -f "$BASE/.start.cut" ] && { rm -f "$BASE/.start.cut"; echo 'stopped by Stop'; return 1; }
+                 out=$(sed 's/\x1b\[[0-9;]*[A-Za-z]//g' "$BASE/.start.out" 2>/dev/null | tr -d '\r')
                  n=$(grep -c 'Dibuka' <<<"$out"); [ "$n" -gt 0 ] && { echo "started $n clone$([ "$n" = 1 ] || echo s)"; return 0; }
                  echo "$(grep -v '^ *$' <<<"$out" | tail -1)"; return 1
                fi
