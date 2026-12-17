@@ -133,12 +133,25 @@ agent_start(){
   [ -f "$AGLOG" ] && [ "$(wc -c < "$AGLOG")" -gt 1000000 ] && tail -c 200000 "$AGLOG" > "$AGLOG.tmp" && mv "$AGLOG.tmp" "$AGLOG"
   nohup bash "$AGENT" >> "$AGLOG" 2>&1 < /dev/null &
   sleep 3
+  agent_pid >/dev/null && return 0
+  # stopped at once (e.g. a package was still installing): one more try before the menu shows the reason
+  nohup bash "$AGENT" >> "$AGLOG" 2>&1 < /dev/null &
+  sleep 3
 }
 agent_stop(){ local p; p=$(agent_pid) && kill "$p" 2>/dev/null; rm -f "$AGPID"; }
 agent_name(){ [ -f "$AGCONF" ] && ( NAME=''; . "$AGCONF" 2>/dev/null; printf '%s' "$NAME" ); }
 agent_status(){
   if agent_pid >/dev/null; then printf 'online as %s' "$(agent_name)"; else printf 'offline'; fi
 }
+# Why the phone is not on the website: the reason the agent saved, else the last thing its log said.
+agent_why(){ local w=""
+  [ -s "$AGDIR/.why" ] && w=$(head -c 120 "$AGDIR/.why" 2>/dev/null)
+  [ -z "$w" ] && ! agent_pid >/dev/null && [ -f "$AGLOG" ] && w=$(tail -n 30 "$AGLOG" 2>/dev/null | grep -v '^\s*$' | tail -n 1 | sed 's/^\[[^]]*\] //' | cut -c1-120)
+  printf '%s' "$w"; }
+web_line(){ local w; w=$(agent_why)
+  if agent_pid >/dev/null && [ ! -s "$AGDIR/.why" ]; then printf '%s' "${G}online${Z} as $(agent_name)"
+  elif agent_pid >/dev/null; then printf '%s' "${Y}waiting${Z} ${DIM}· $w${Z}"
+  else printf '%s' "${RB}offline${Z}${w:+ ${DIM}· $w${Z}}"; fi; }
 logout(){
   agent_stop
   [ -f "$AGCONF" ] && sed -i "s/^DEVICE_TOKEN=.*/DEVICE_TOKEN=''/" "$AGCONF"
@@ -296,7 +309,7 @@ menu(){
     say "        ${DIM}rejoin.deng.my.id${Z}"
     rule
     info 'Account' "${W}$USERNAME"
-    info 'Website' "$(agent_pid >/dev/null && printf '%s' "${G}online${Z} as $(agent_name)" || printf '%s' "${RB}offline")"
+    info 'Website' "$(web_line)"
     info 'Key' "$([ -n "$KEY_LEFT" ] && printf '%s' "${G}active${Z}, $KEY_LEFT left" || printf '%s' "${Y}none${Z} (use Bind key)")"
     info 'Version' "${W}Termux $(lbl_of "$CODE616" CODE616_LABEL)${Z} ${DIM}·${Z} ${W}Agent $(lbl_of "$AGENT" AGENT_LABEL)"
     rule

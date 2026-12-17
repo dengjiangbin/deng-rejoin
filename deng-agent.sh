@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.17-4"
-AGENT_LABEL="v0.7.2"
+AGENT_VERSION="2026.12.17-5"
+AGENT_LABEL="v0.7.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -25,7 +25,13 @@ SERVER=""; DEVICE_TOKEN=""; DEVICE_ID=""; NAME=""
 TARGET_URL=""; TARGET_PLACE=""; TARGET_JOB=""; DELAY=20
 
 say(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*"; }   # every log line with its time (Control Panel > Log)
-need(){ command -v "$1" >/dev/null 2>&1 || { say "Missing $1 — run: pkg install $2"; exit 1; }; }
+# why the phone is not on the website yet, shown in the DENG menu next to "offline"/"waiting" (one line, cleared when linked)
+why(){ printf '%s\n' "$*" > "$BASE/.why" 2>/dev/null; }
+# a missing package is installed on the spot (a fresh Termux); only if that fails the agent stops, with the reason saved
+need(){ command -v "$1" >/dev/null 2>&1 && return 0
+  say "Missing $1 — installing $2…"; { yes '' | pkg install -y "$2"; } >/dev/null 2>&1
+  command -v "$1" >/dev/null 2>&1 && return 0
+  why "Missing $1. Run: pkg install $2"; say "Missing $1 — run: pkg install $2"; exit 1; }
 need curl curl; need jq jq
 
 load_conf(){ [ -f "$CONF" ] || return 0; . "$CONF" 2>/dev/null || true; }
@@ -200,7 +206,7 @@ device_name(){
 auto_link(){
   local tok out code b
   [ -f "$LAUNCH_AUTH" ] && tok=$(cat "$LAUNCH_AUTH" 2>/dev/null) || tok=''
-  if [ -z "$tok" ]; then say 'Not signed in. Run: start deng'; return 1; fi
+  if [ -z "$tok" ]; then say 'Not signed in. Run: start deng'; why 'Not signed in: open DENG and sign in'; return 1; fi
   [ -n "$NAME" ] || NAME=$(device_name)
   out=$(curl -sS -m 20 -w '\n%{http_code}' -X POST -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
         --data-binary "$(jq -nc --arg n "$NAME" --arg h "$(deng_hwid)" '{name:$n,hwid:$h}')" "$SERVER/api/device/claim" 2>/dev/null) || out=$'\n000'
@@ -211,9 +217,9 @@ auto_link(){
     return 0
   fi
   case "$code" in
-    000) say 'Cannot reach the server; retrying.';;
-    401) say 'Account session ended. Run: start deng and sign in again.';;
-    *)   say "Could not join the account (HTTP $code).";;
+    000) say 'Cannot reach the server; retrying.'; why 'Cannot reach the website: check the internet';;
+    401) say 'Account session ended. Run: start deng and sign in again.'; why 'Signed out: choose Log out, then sign in again';;
+    *)   say "Could not join the account (HTTP $code)."; why "Could not join the account (error $code); retrying";;
   esac
   return 1
 }
@@ -2860,14 +2866,16 @@ loop(){
 main(){
   load_conf
   SERVER=$(launcher_server)          # always the same server as `start deng`
-  need_root || exit 1
   # one agent per phone
   if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null && [ "$(cat "$PIDFILE")" != "$$" ]; then
     say "Agent already running (PID $(cat "$PIDFILE"))."; exit 0
   fi
   echo $$ > "$PIDFILE"; trap 'rm -f "$PIDFILE"' EXIT
+  # No root yet (a fresh cloud phone, or the SU prompt was missed): keep waiting instead of quitting, so the phone
+  # comes online by itself the moment root is allowed, and the menu says why it is waiting.
+  local nr=0; until need_root; do nr=$((nr+1)); why 'Root not active: allow Termux in Magisk/SU'; [ $nr = 1 ] || sleep 30; done
   need timeout coreutils; need md5sum coreutils; need mkfifo coreutils
-  ensure_linked
+  ensure_linked; rm -f "$BASE/.why"
   loop
 }
 main "$@"
