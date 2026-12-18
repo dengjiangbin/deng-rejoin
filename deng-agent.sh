@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.19-2"
-AGENT_LABEL="v0.8.3"
+AGENT_VERSION="2026.12.19-3"
+AGENT_LABEL="v0.8.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -49,6 +49,11 @@ save_conf(){
 }
 
 allowed(){ [ ${#1} -le 100 ] && [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$ ]]; }
+# The official Roblox package name (com.roblox.client) cannot run DENG's in-game scripts, so it is watched by its app
+# alone ("normal monitor"): no heartbeat, no Delta key gate, no key or script pushes. Stopping it only touches the copy
+# DENG opens (the current Android user), so a second copy of the same app (dual app) keeps running.
+nolua(){ [ "$1" = com.roblox.client ]; }
+fsu(){ nolua "$1" && printf -- '--user current '; return 0; }
 
 # ---------- shared settings with the code616 Termux menu ----------
 # The private link and delay live in code616's own config, so the Termux menu, the
@@ -128,6 +133,10 @@ load_apps(){ APPS=(); ALLPK=(); PICKED=(); INST=(); local p w now
     if [ ${#PICKED[@]} -gt 0 ]; then for w in "${PICKED[@]}"; do [ "$w" = "$p" ] && { APPS+=("$p"); break; }; done
     elif [[ "$p" =~ ^com\.(moons|luarm)(\.|$) ]]; then APPS+=("$p"); fi
   done
+  # automatic with no clone at all: the official Roblox app is used (watched by its app only). A phone that has clones
+  # keeps using only them, so an unused Roblox app next to them is never opened by Start.
+  if [ ${#PICKED[@]} -eq 0 ] && [ ${#APPS[@]} -eq 0 ]; then for p in "${INST[@]}"; do nolua "$p" && APPS+=("$p"); done; fi
+  return 0
 }
 pk_json(){ local a='[]' s='[]'
   [ ${#ALLPK[@]} -gt 0 ] && a=$(printf '%s\n' "${ALLPK[@]}" | jq -Rnc '[inputs]')
@@ -364,7 +373,8 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
       for ((hi=0; hi+1<${#hv[@]}; hi+=2)); do case "${hv[hi]}" in j) sj=${hv[hi+1]};; n) sn=${hv[hi+1]};; m) sm=${hv[hi+1]};; s) ss=${hv[hi+1]};; esac; done
       [[ "$sj" =~ ^[A-Fa-f0-9-]{8,64}$ ]] || sj=''; [[ "$sn" =~ ^[0-9]{1,4}$ ]] || sn=''; [[ "$sm" =~ ^[0-9]{1,4}$ ]] || sm=''; [[ "$ss" =~ ^[01]$ ]] || ss=''
     fi
-    local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="$SD_NAME"; exr=delta;; arceus) exn="$ARX_NAME";; esac   # name on the sticker (the real executor); shared Delta reports as delta
+    local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="$SD_NAME"; exr=delta;; arceus) exn="$ARX_NAME";; esac
+    nolua "$pkg" && exn='Roblox'   # the plain Roblox app: watched by its app only   # name on the sticker (the real executor); shared Delta reports as delta
     hl+="$pkg $st $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
     list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed} + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end)')','
   done <<< "$raw"
@@ -530,7 +540,7 @@ quiet_stop(){ local o; o=$(top_other "$1")
   # bring the other clone forward WITHOUT a launcher intent (that would send Roblox back to the lobby): reorder its existing task to front
   [ -n "$o" ] && { local comp; comp=$(root "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER '$o' 2>/dev/null | tail -1")
     if [ -n "$comp" ] && [[ "$comp" == */* ]]; then root "am start -n '$comp' -f 0x10020000" >/dev/null 2>&1; else root "monkey -p '$o' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; fi; sleep 1; }
-  root "am force-stop '$1'" >/dev/null 2>&1 || true
+  root "am force-stop $(fsu "$1")'$1'" >/dev/null 2>&1 || true
   [ -n "$o" ] && { sleep 1; home_on_top && raise_others "$1"; }; return 0; }
 termux_front(){ root "am start -n com.termux/com.termux.app.TermuxActivity" >/dev/null 2>&1 || true; }
 # Termux is kept alive by Android's memory rules (never picked to be closed), not by bringing its window up:
@@ -738,7 +748,7 @@ user_of(){ local u="${RBX[$1]:-}"; [ -n "$u" ] || u=$(awk -v p="$1" '$1==p{print
 exec_map(){ local raw p e u pairs=''; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx; resolve_sd
   for p in "${APPS[@]}"; do u=$(user_of "$p"); [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] || u=-; pairs+="$p:$u "; done
   raw=$(root "SD='$SD_DIR'; SDON=$SD_ON; AX='${ARX_LIST:-$ARX_DIR}'; EXT='$EXT_ROOT'; PAIRS='$pairs'; REM='$(exe_rem)'; $EXEC_RS" 2>/dev/null)
-  local s h=''; while read -r p e s; do [ -n "$p" ] || continue; EXE[$p]=$e; [ "$s" = h ] && h+="$p:$e "; done <<< "$raw"; exe_rem_save $h; }
+  local s h=''; while read -r p e s; do [ -n "$p" ] || continue; nolua "$p" && { EXE[$p]=''; continue; }; EXE[$p]=$e; [ "$s" = h ] && h+="$p:$e "; done <<< "$raw"; exe_rem_save $h; }
 script_dirs(){ # prints every script folder: one per own-folder Delta clone, the shared Delta folder once, the shared Arceus X folder once
   exec_map
   local p ext dir owner arx=0 sdl=0
@@ -970,7 +980,7 @@ kw_follow(){ local p="$1" now; now=$(date +%s); [ "$(kw_get probe)" = "$p" ] && 
   # it, goes back to waiting on that clone and the new clone is never tapped (EVO3 Dec 10: always back to litesd)
   local q; [ ${#EXE[@]} -gt 0 ] || exec_map
   for q in $(kw_unit); do [ "$q" = "$p" ] && continue; rm -f "$BASE/.dgkpause/$q" 2>/dev/null
-    healthy "$q" || { kw_alive "$q" && root "am force-stop '$q'" >/dev/null 2>&1; }; done   # a clone left on a dead key screen is closed
+    healthy "$q" || { kw_alive "$q" && root "am force-stop $(fsu "$q")'$q'" >/dev/null 2>&1; }; done   # a clone left on a dead key screen is closed
   kw_set phase=probe probe="$p" since="$now" pstart="$now" opened="$now" restarts=0 gk=0 nudges=0 nudgeps=0 nudgeat=0 fulltries=0
   kwlog "Get-key moved to ${p##*.} -> the key watcher now looks at ${p##*.}"; }
 kw_look_bg(){ local lp; lp=$(cat "$KWL.pid" 2>/dev/null); [[ "$lp" =~ ^[0-9]+$ ]] && kill -0 "$lp" 2>/dev/null && return 0
@@ -1116,12 +1126,12 @@ write_key(){ # key mode [pkg]   (mode is ignored now: every clone gets the key w
   exec_map
   # one Delta Shared clone chosen = all of them (they read the same key file, and a running one could write its old key back)
   [ -n "$only" ] && [ "${EXE[$only]:-}" = sdelta ] && only=@sdelta
-  for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && continue
+  for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && continue; nolua "$p" && continue   # the official app has no Delta to give a key to
     case "$only" in '') targets+=("$p");; @sdelta) [ "${EXE[$p]:-}" = sdelta ] && targets+=("$p");; *) [ "$p" = "$only" ] && targets+=("$p");; esac; done
   : > "$BASE/.keytrace"; ktrace "push: key_len=${#key} only=[${only}] apps=[${APPS[*]}] exec=[$(for p in "${APPS[@]}"; do printf '%s=%s ' "${p##*.}" "${EXE[$p]:-?}"; done)] targets=[${targets[*]}]"
   [ ${#targets[@]} -gt 0 ] || { ktrace "  no targets"; echo "no Delta clones ($ARX_NAME needs no key)"; return 1; }
   kt="$BASE/.key.$$"; ( umask 077; printf '%s' "$key" > "$kt" ); mkdir -p "$BASE/.keyput" 2>/dev/null
-  for p in "${targets[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop '$p'" >/dev/null 2>&1; was+=("$p"); }; done
+  for p in "${targets[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; was+=("$p"); }; done
   [ ${#was[@]} -gt 0 ] && sleep 2
   for p in "${targets[@]}"; do
     # Delta Shared: one key file in /sdcard/Delta for all of them (written once; never create a per-clone folder for
@@ -1191,7 +1201,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                kp=$(kw_get probe)
                if [ "$(kw_get phase)" = probe ] && [ -n "$kp" ] && [ "$nh" = 1 ] && [ ! -f "$HOLDD/$kp" ]; then
                  if [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; then   # a restart closes what is running first
-                   for p in "${APPS[@]}"; do kw_alive "$p" && root "am force-stop '$p'" >/dev/null 2>&1; done; sleep 2; fi
+                   for p in "${APPS[@]}"; do kw_alive "$p" && root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; done; sleep 2; fi
                fi
                if [ "$(kw_get phase)" = probe ] && [ -n "$kp" ] && [ "$nh" = 1 ] && [ ! -f "$HOLDD/$kp" ] && ! kw_alive "$kp"; then
                  busy_mark "$kp"; kw_set opened="$(date +%s)"
@@ -1204,7 +1214,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                if [ "$(mon_on)" = true ]; then
                  local t0; rm -f "$BASE/.start.cut" "$BASE/.start.n"
                  if [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; then   # off marks first, so the monitor does not rejoin them
-                   for p in "${APPS[@]}"; do off_mark "$p"; root "am force-stop '$p'" >/dev/null 2>&1; done; sleep 2
+                   for p in "${APPS[@]}"; do off_mark "$p"; root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; done; sleep 2
                  fi
                  t0=$(date +%s); sleep 1
                  local nop=0 DELAY mins
@@ -1235,7 +1245,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  echo 'all clones already running'; return 0
                fi
                if [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; then
-                 local sp=0; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop '$p'" >/dev/null 2>&1; sp=1; }; done; [ "$sp" = 1 ] && sleep 2
+                 local sp=0; for p in "${APPS[@]}"; do root "pidof '$p'" >/dev/null 2>&1 && { root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; sp=1; }; done; [ "$sp" = 1 ] && sleep 2
                fi
                if [ -f "$HOME/code616.sh" ] && timeout 20 bash "$HOME/code616.sh" --caps 2>/dev/null </dev/null | grep -q '^start:1'; then
                  local nop=0 DELAY budget mins
@@ -1269,12 +1279,12 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  if [ -n "$n" ]; then [ "$(mon_on)" = true ] && mon_off; kw_stopped; sleep 1; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off"; return 0; fi
                fi
                [ "$(mon_on)" = true ] && mon_off
-               n=0; for p in "${APPS[@]}"; do kw_alive "$p" && n=$((n+1)); root "am force-stop '$p'" >/dev/null 2>&1; done
+               n=0; for p in "${APPS[@]}"; do kw_alive "$p" && n=$((n+1)); root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; done
                kw_stopped; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off — every clone on standby";;
     rejoin_all) DELAY=$(clone_delay); local n=0
                local o=0; for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; url=$(want_url "$p")
                  if [ -n "$url" ]; then rejoin_one "$p" "$url" || ok=0; n=$((n+1))
-                 else root "am force-stop '$p'" >/dev/null 2>&1; sleep 1; open_one "$p" && o=$((o+1)); fi; sleep "$DELAY"; done
+                 else root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; sleep 1; open_one "$p" && o=$((o+1)); fi; sleep "$DELAY"; done
                [ $((n+o)) -gt 0 ] || { echo 'failed'; return 1; }
                [ "$o" -gt 0 ] && { echo "rejoined $n, opened $o (no private link set)"; return 0; }; echo "rejoined $n";;
     cookie_capture) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_capture "$pkg"; return $?;;
@@ -1290,7 +1300,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                if all_off; then mon_off; echo "stopped $pkg, monitor off (no package left to look after)"; else echo "stopped $pkg"; fi;;   # Termux back, the other running clones on top of it
     rejoin_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"
                # no private link on this phone: still bring the clone back (opened normally) and say why it is not in the server
-               if [ -z "$url" ]; then root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1; open_one "$pkg" && { echo "opened $pkg (no private link set)"; return 0; }; echo 'failed'; return 1; fi
+               if [ -z "$url" ]; then root "am force-stop $(fsu "$pkg")'$pkg'" >/dev/null 2>&1; sleep 1; open_one "$pkg" && { echo "opened $pkg (no private link set)"; return 0; }; echo 'failed'; return 1; fi
                rj_mark "$pkg"; rejoin_one "$pkg" "$url" && echo "rejoined $pkg" || { echo 'failed'; return 1; };;
     set_clone_auto) echo 'noted';;  # per-clone auto handled by on-phone monitor; acked for now
     push_script) write_script "$(jq -r '.name' <<<"$pl")" "$(jq -r '.body' <<<"$pl")" "$(jq -r '.ex // empty' <<<"$pl")" && echo pushed || { echo 'push failed'; return 1; };;
@@ -1578,7 +1588,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   local ccd="$BASE/.dgkcc" cur; mkdir -p "$ccd" 2>/dev/null; cur=$(root "pidof '$pkg'" 2>/dev/null | awk '{print $1}')
   if [ -z "$cur" ] || [ "$(cat "$ccd/$pkg" 2>/dev/null)" != "$cur" ]; then
     dgk "clearing ${pkg##*.}'s cache first so Delta makes a fresh Get-key link"
-    root "am force-stop '$pkg'; for d in '/data/data/$pkg/cache' '/data/data/$pkg/code_cache' '$EXT_ROOT/$pkg/cache'; do [ -d \"\$d\" ] && rm -rf \"\$d\"/* \"\$d\"/.[!.]* 2>/dev/null; done" >/dev/null 2>&1
+    root "am force-stop $(fsu "$pkg")'$pkg'; for d in '/data/data/$pkg/cache' '/data/data/$pkg/code_cache' '$EXT_ROOT/$pkg/cache'; do [ -d \"\$d\" ] && rm -rf \"\$d\"/* \"\$d\"/.[!.]* 2>/dev/null; done" >/dev/null 2>&1
     # reopen it INTO THE GAME (Delta shows its key screen only in game; a plain launch stops at the Roblox home screen):
     # launch it full screen, then hand it the game link — the same way a rejoin does, but without putting Termux up first
     sleep 1; off_clear "$pkg"; local gu i; gu=$(want_url "$pkg")
@@ -1699,7 +1709,7 @@ delta_getkey(){ local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return
   # hold_sync think "a link is waiting" and stop opening ANY clone — that deadlocked the whole farm. So on a miss we do
   # NOT park: we leave the clone running to try again next cycle.
   if has_token "$url" && [ ${#url} -ge 300 ]; then
-    off_mark "$pkg"; : > "$BASE/.dgkpause/$pkg"; root "am force-stop '$pkg'" >/dev/null 2>&1
+    off_mark "$pkg"; : > "$BASE/.dgkpause/$pkg"; root "am force-stop $(fsu "$pkg")'$pkg'" >/dev/null 2>&1
     dgk "clone ${pkg##*.} on standby (waiting for a new key); ${#KEEP[@]} healthy clone(s) kept farming"
     api POST /api/device/delta-link "$(jq -nc --arg pkg "$pkg" --arg url "$url" '{pkg:$pkg,url:$url}')" >/dev/null 2>&1
     dgk "sent to Key Panel (HTTP ${HTTP:-?})"
@@ -1861,7 +1871,7 @@ inv_old_check(){ # pkg file tmpcopy
   local url; url=$(want_url "$pkg")
   say "${pkg##*.}: rejoining once so the new inventory reader starts"
   if [ -n "$url" ]; then ( rj_mark "$pkg"; rejoin_one "$pkg" "$url" >/dev/null 2>&1 ) &
-  else ( root "am force-stop '$pkg'" >/dev/null 2>&1; sleep 1; open_one "$pkg" >/dev/null 2>&1 ) & fi
+  else ( root "am force-stop $(fsu "$pkg")'$pkg'" >/dev/null 2>&1; sleep 1; open_one "$pkg" >/dev/null 2>&1 ) & fi
   return 0; }
 inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
