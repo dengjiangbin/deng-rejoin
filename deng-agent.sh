@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.18-7"
-AGENT_LABEL="v0.8.0"
+AGENT_VERSION="2026.12.18-8"
+AGENT_LABEL="v0.8.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2419,9 +2419,14 @@ loop(){
   local tick=0 st body rev c id
   load_apps; hb_install
   agent_watchdog
+  local TOOL_MT; TOOL_MT=$(stat -c %Y "$TOOL" 2>/dev/null)
   while true; do
     date +%s > "$BASE/.loop_at"
     load_apps
+    # the Termux tool was updated: put its in-game scripts (heartbeat, inventory reader...) into every clone now, so a
+    # running game loads the new ones by itself; before, that only happened at the next launch or rejoin
+    local tmt; tmt=$(stat -c %Y "$TOOL" 2>/dev/null)
+    if [ -n "$tmt" ] && [ "$tmt" != "$TOOL_MT" ]; then TOOL_MT=$tmt; hb_install; fi
     [ "${APPS[*]}" = "${APPSIG-}" ] || { [ -n "${APPSIG+x}" ] && LAST_REV=-1; APPSIG="${APPS[*]}"; }   # clones added/removed: re-sync scripts + link to them now
     if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; scan_users; fi
     if [ -f "$BASE/.update" ]; then read -r UPW_A UPW_T < "$BASE/.update" 2>/dev/null; rm -f "$BASE/.update"; UPD_UNTIL=$(( $(date +%s) + 300 )); UPD_NEXT=0; fi
