@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.18-8"
-AGENT_LABEL="v0.8.1"
+AGENT_VERSION="2026.12.19-1"
+AGENT_LABEL="v0.8.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1299,6 +1299,8 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     set_settings) set_num "$pl" delay DELAY 0 3600; set_num "$pl" interval INTERVAL 1 3600; set_num "$pl" cols COLS 0 8
                   set_num "$pl" key_wait KEY_WAIT 1 180; set_num "$pl" hb HB 0 1; set_num "$pl" hb_stale HB_STALE 30 3600; set_num "$pl" mindp MINDP 40 400; set_num "$pl" autostart AUTOSTART 0 1; set_num "$pl" orient ORIENT 0 2; set_num "$pl" idle_rj IDLE_RJ 0 240
                   set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1; set_num "$pl" inv INV 0 1; set_num "$pl" autops AUTOPS 0 1; set_num "$pl" autokey AUTOKEY 0 1
+                  # trade capture (the website sends it only to the owner's phones): put the marker in every clone now
+                  if [ -n "$(jq -r '.tcap // empty' <<<"$pl")" ]; then set_num "$pl" tcap TCAP 0 1; ( hb_install ) >/dev/null 2>&1; fi
                   # Auto bypass Delta key switched off: let go of every clone the key check was holding back, right away
                   autokey_on || { rm -f "$HOLDD"/* "$BASE/.dgkpause"/* 2>/dev/null; kw_set phase=ok; }
                   # low memory mode: write the new choice into every clone now (their script reads it every 5 s)
@@ -2151,7 +2153,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
   # read-only files written by the in-game reader in Fish It: the game's remote names, its own trade code (when the
   # executor can show it) and what the server sent on its trade remotes. Features use the real ones instead of guessing.
   local rf ws pre lim
-  for pre in remotes:60000 trade_events:30000 tradesrc:90000; do lim=${pre#*:}; pre=${pre%%:*}; rf=""
+  for pre in remotes:60000 trade_events:30000 trade_calls:60000 tradesrc:150000; do lim=${pre#*:}; pre=${pre%%:*}; rf=""
     echo; echo "===== GAME ${pre^^} (read-only; newest one) ====="
     while IFS= read -r ws; do [ -n "$ws" ] || continue
       f=$(root "ls -t $ws/deng_${pre}_*.txt 2>/dev/null | head -n 1" 2>/dev/null)
