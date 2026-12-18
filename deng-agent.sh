@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.19-3"
-AGENT_LABEL="v0.8.4"
+AGENT_VERSION="2026.12.19-4"
+AGENT_LABEL="v0.8.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -109,39 +109,50 @@ root(){ su -c "$1"; }
 need_root(){ root id 2>/dev/null | grep -q 'uid=0' || { say 'Root not active — allow Termux in Magisk/SU.'; return 1; }; }
 
 declare -a APPS=()
-# Packages: with no selection every com.moons / com.luarm clone is used (automatic). A selection made in
+# Packages: with no selection every Roblox clone is used (automatic): com.moons / com.luarm and any renamed clone
+# (found by Roblox's own launch screen); the official app only when there is no clone. A selection made in
 # Configuration > Package (Termux or website) lives in ~/.code616/packages, one package per line.
 PKGF="$HOME/.code616/packages"
-declare -a ALLPK=() PICKED=() INST=() HANDLERS=()
+declare -a ALLPK=() PICKED=() INST=() HANDLERS=() RBXL=() AUTOPK=()
 HAND_AT=0
+# Roblox apps by what they are, not by their name: a renamed clone keeps Roblox's own launch screen (its class starts
+# with com.roblox.), whatever its package is called. Prints those packages, one per line (the official app included).
+rbx_launchers(){ root "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER 2>/dev/null" | tr -d '\r' |
+  sed -n 's#^[[:space:]]*\([A-Za-z][A-Za-z0-9_.]*\)/\([A-Za-z0-9_.$]*\).*#\1 \2#p' |
+  awk '{c=$2; if (substr(c,1,1)==".") c=$1 c; if (c ~ /^com\.roblox\./) print $1}' | LC_ALL=C sort -u; }
+is_clone(){ [[ "$1" =~ ^com\.(moons|luarm)(\.|$) ]] && return 0; local w; for w in "${RBXL[@]}"; do [ "$w" = "$1" ] && ! nolua "$1" && return 0; done; return 1; }
 # Every Roblox package on this cloud phone, whatever it is called: known names plus any app that can
 # open a roblox:// link. The link check is repeated at most every 5 minutes.
-load_apps(){ APPS=(); ALLPK=(); PICKED=(); INST=(); local p w now
+load_apps(){ APPS=(); ALLPK=(); PICKED=(); INST=(); AUTOPK=(); local p w now
   while IFS= read -r p; do p=${p//$'\r'/}; allowed "$p" && INST+=("$p"); done \
     < <(root 'pm list packages' | sed -n 's/^package://p' | LC_ALL=C sort -u)
   now=$(date +%s)
-  if [ $((now-HAND_AT)) -ge 300 ]; then HAND_AT=$now; HANDLERS=()
+  if [ $((now-HAND_AT)) -ge 300 ]; then HAND_AT=$now; HANDLERS=(); RBXL=()
     while IFS= read -r p; do allowed "$p" && HANDLERS+=("$p"); done \
       < <(root "cmd package query-activities --brief -a android.intent.action.VIEW -d 'roblox://navigation' 2>/dev/null" | tr -d '\r' | sed -n 's#^[[:space:]]*\([A-Za-z][A-Za-z0-9_.]*\)/.*#\1#p' | LC_ALL=C sort -u)
+    while IFS= read -r p; do allowed "$p" && RBXL+=("$p"); done < <(rbx_launchers)
   fi
   for p in "${INST[@]}"; do
     if [[ "$p" =~ ^com\.(moons|luarm|roblox)(\.|$) ]]; then ALLPK+=("$p"); continue; fi
-    for w in "${HANDLERS[@]}"; do [ "$w" = "$p" ] && { ALLPK+=("$p"); break; }; done
+    for w in "${HANDLERS[@]}" "${RBXL[@]}"; do [ "$w" = "$p" ] && { ALLPK+=("$p"); break; }; done
   done
   if [ -f "$PKGF" ]; then while IFS= read -r p; do p=${p//$'\r'/}; allowed "$p" && PICKED+=("$p"); done < "$PKGF"; fi
   for p in "${INST[@]}"; do
     if [ ${#PICKED[@]} -gt 0 ]; then for w in "${PICKED[@]}"; do [ "$w" = "$p" ] && { APPS+=("$p"); break; }; done
-    elif [[ "$p" =~ ^com\.(moons|luarm)(\.|$) ]]; then APPS+=("$p"); fi
+    elif is_clone "$p"; then APPS+=("$p"); fi   # every clone, whatever it is called
+    is_clone "$p" && AUTOPK+=("$p")   # what automatic would use (the website shows it on Packages)
   done
   # automatic with no clone at all: the official Roblox app is used (watched by its app only). A phone that has clones
   # keeps using only them, so an unused Roblox app next to them is never opened by Start.
   if [ ${#PICKED[@]} -eq 0 ] && [ ${#APPS[@]} -eq 0 ]; then for p in "${INST[@]}"; do nolua "$p" && APPS+=("$p"); done; fi
+  if [ ${#AUTOPK[@]} -eq 0 ]; then for p in "${INST[@]}"; do nolua "$p" && AUTOPK+=("$p"); done; fi
   return 0
 }
-pk_json(){ local a='[]' s='[]'
+pk_json(){ local a='[]' s='[]' u='[]'
   [ ${#ALLPK[@]} -gt 0 ] && a=$(printf '%s\n' "${ALLPK[@]}" | jq -Rnc '[inputs]')
   [ ${#PICKED[@]} -gt 0 ] && s=$(printf '%s\n' "${PICKED[@]}" | jq -Rnc '[inputs]')
-  printf '{"all":%s,"sel":%s}' "$a" "$s"; }
+  [ ${#AUTOPK[@]} -gt 0 ] && u=$(printf '%s\n' "${AUTOPK[@]}" | jq -Rnc '[inputs]')
+  printf '{"all":%s,"sel":%s,"auto":%s}' "$a" "$s" "$u"; }
 # Save the selection sent by the website. Only installed, supported packages are kept; none = automatic again.
 set_packages(){ local p n=0 asked=0 miss='' tmp="$PKGF.tmp"; mkdir -p "${PKGF%/*}"; : > "$tmp"
   HAND_AT=0; load_apps                     # fresh scan, so an app installed a moment ago is known
@@ -1748,7 +1759,9 @@ fg_clone(){ local line
   line=$(root "dumpsys activity activities 2>/dev/null | grep -m1 ResumedActivity" 2>/dev/null)
   [ -n "$line" ] || line=$(root "dumpsys activity top 2>/dev/null | grep -m1 ACTIVITY" 2>/dev/null)
   [ -n "$line" ] || line=$(root "dumpsys window 2>/dev/null | grep -m1 -E 'mCurrentFocus|mFocusedApp'" 2>/dev/null)
-  printf '%s' "$line" | grep -oE 'com\.moons\.[A-Za-z0-9._]+' | head -1; }
+  local p; p=$(printf '%s' "$line" | grep -oE ' u[0-9]+ [A-Za-z][A-Za-z0-9_.]*/' | head -1 | awk '{print $2}' | tr -d /)
+  [ -n "$p" ] || return 0; [ ${#APPS[@]} -gt 0 ] || load_apps
+  local q; for q in "${APPS[@]}"; do [ "$q" = "$p" ] && { printf '%s' "$p"; return 0; }; done; return 0; }   # any clone DENG runs, whatever its name
 # count how many independent Delta-key markers uiautomator can see in the dump
 delta_hits(){ printf '%s' "$1" | grep -oiE 'key system|access delta|welcome back|get ?key|enter key' | tr 'A-Z' 'a-z' | sort -u | wc -l; }
 delta_watch(){ local p now xml sz hits; now=$(date +%s)
@@ -1756,6 +1769,7 @@ delta_watch(){ local p now xml sz hits; now=$(date +%s)
   dgk_busy && { dw_trace "skip: a Get-key is already running"; return 0; }
   p=$(fg_clone)
   if [ -z "$p" ] || ! allowed "$p"; then dw_trace "fg=none (no clone on top)"; return 0; fi
+  nolua "$p" && { dw_trace "fg=${p##*.} skip: the official Roblox app (no Delta key)"; return 0; }
   [ $(( now - ${DGK_AT[$p]:-0} )) -ge 900 ] || { dw_trace "fg=${p##*.} skip: fetched <15m ago"; return 0; }
   [ $(( now - ${DW_AT[$p]:-0} )) -ge 25 ] || return 0     # don't dump the same clone more than ~every 25s
   DW_AT[$p]=$now
@@ -2245,6 +2259,25 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
       done < <(root "find /storage/emulated/0/Android/data/$_p/files /data/data/$_p/files /data/data/$_p/shared_prefs -maxdepth 6 -type f \\( -iname license -o -iname '.license' -o -iname 'license.*' -o -iname '*license*.xml' \\) 2>/dev/null | head -20")
       [ "$_n" = 0 ] && echo "  (no license file found)"
     done; } 2>/dev/null
+  echo; echo "===== ROBLOX APPS ON THIS PHONE (read-only: every Android user, every running copy) ====="
+  { local _us _u _l
+    echo "  android users:"; root 'pm list users' 2>/dev/null | tr -d '\r' | sed -n 's/^[[:space:]]*UserInfo{\(.*\)}.*/    \1/p' | head -n 20
+    echo "  current user : $(root 'am get-current-user' 2>/dev/null | tr -d '\r')"
+    echo "  DENG uses    : ${APPS[*]:-none}   (automatic=$([ ${#PICKED[@]} -gt 0 ] && echo no || echo yes))"
+    _us=$(root 'pm list users' 2>/dev/null | tr -d '\r' | sed -n 's/.*UserInfo{\([0-9]*\):.*/\1/p' | head -n 20); [ -n "$_us" ] || _us=0
+    for _u in $_us; do
+      echo "  -- user $_u: apps with Roblox's own launch screen (package / launch class) --"
+      root "cmd package query-activities --user $_u --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER 2>/dev/null" | tr -d '\r' |
+        sed -n 's#^[[:space:]]*\([A-Za-z][A-Za-z0-9_.]*\)/\([A-Za-z0-9_.$]*\).*#\1 \2#p' |
+        awk '{c=$2; if (substr(c,1,1)==".") c=$1 c; if (c ~ /^com\.roblox\./ || $1 ~ /roblox|moons|luarm|delta|arceus|codex|fluxus|hydrogen/) print "    " $1 "  " c}' | head -n 40
+      echo "  -- user $_u: apps that open roblox:// links --"
+      root "cmd package query-activities --user $_u --brief -a android.intent.action.VIEW -d 'roblox://navigation' 2>/dev/null" | tr -d '\r' | sed -n 's#^[[:space:]]*\([A-Za-z][A-Za-z0-9_.]*\)/.*#    \1#p' | sort -u | head -n 40
+    done
+    echo "  -- running processes over 300 MB, or with a Roblox-like name (user pid rss_kb name) --"
+    root "ps -A -o USER=,PID=,RSS=,NAME=" 2>/dev/null | awk '$3 > 300000 || tolower($4) ~ /roblox|moons|luarm|delta|arceus|parallel|clone|dual|virtual|multi/' | sort -k3 -nr | head -n 40 | sed 's/^/    /'
+    echo "  -- on screen now (package/activity of the visible windows) --"
+    root 'dumpsys activity activities 2>/dev/null' | grep -E 'ResumedActivity|topResumedActivity|mResumedActivity' | grep -oE ' u[0-9]+ [A-Za-z][A-Za-z0-9_.]*/[A-Za-z0-9_.$]*' | sort -u | head -n 20 | sed 's/^/   /'
+  } 2>/dev/null
   echo; echo "===== ROBLOX APP DEEP LINKS (schemes/intents — are there login/auth hooks?) ====="
   { local _p; _p=$(printf '%s\n' "${APPS[@]}" 2>/dev/null | head -1)
     [ -n "${_p:-}" ] && root "dumpsys package '$_p' 2>/dev/null" | grep -iE 'scheme:|host:|android.intent.action.VIEW|authtok|auth-ticket|authentication|login|crossdevice|android.intent.category.BROWSABLE' | grep -vi 'permission' | sed 's/^ */  /' | sort -u | head -n 40
