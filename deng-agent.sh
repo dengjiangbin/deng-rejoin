@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.19-1"
-AGENT_LABEL="v0.8.2"
+AGENT_VERSION="2026.12.19-2"
+AGENT_LABEL="v0.8.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2399,6 +2399,58 @@ update_round(){ local nt=0 na=0
 
 
 # ---------- main loop ----------
+# ---- Screen picture for the website (Screenshot button on the phone card) ----
+# Every SHOT_EVERY seconds (the website sets it: 5 min) and right away when the owner presses Refresh: the screen is
+# captured as root, shrunk to 720 px on its long side and saved as WebP (about 30-60 KB), then uploaded. An unchanged
+# screen sends no picture, only "still the same". It runs in the background, one at a time, at low priority, so the
+# loop, rejoins and the games are never slowed. Needs cwebp (Termux package libwebp), installed once by itself; without
+# it no picture is sent (a full-size PNG is far too big). Older servers send no "shot": then nothing is taken.
+SHOT_EVERY=0; SHOT_ASK=0; SHOT_ASKED=0; SHOT_LAST=0
+shot_cfg(){ local e a
+  e=$(jq -r '.shot.every // 0' <<<"$1" 2>/dev/null); a=$(jq -r '.shot.ask // 0' <<<"$1" 2>/dev/null)
+  [[ "$e" =~ ^[0-9]+$ ]] && SHOT_EVERY=$e; [[ "$a" =~ ^[0-9]+$ ]] && SHOT_ASK=$a; }
+shot_tick(){
+  [ "${SHOT_EVERY:-0}" -ge 60 ] 2>/dev/null || return 0
+  local t want=0; t=$(date +%s)
+  [ "$SHOT_ASK" != 0 ] && [ "$SHOT_ASK" != "$SHOT_ASKED" ] && want=1
+  [ $want = 1 ] || [ $((t - SHOT_LAST)) -ge "$SHOT_EVERY" ] || return 0
+  if [ -f "$BASE/.shot.pid" ] && kill -0 "$(cat "$BASE/.shot.pid" 2>/dev/null)" 2>/dev/null; then return 0; fi   # one at a time
+  SHOT_LAST=$t; [ $want = 1 ] && SHOT_ASKED=$SHOT_ASK
+  ( echo "$BASHPID" > "$BASE/.shot.pid"; shot_send "$want"; rm -f "$BASE/.shot.pid" ) </dev/null >/dev/null 2>&1 3>&- &
+}
+shot_cwebp(){ local w mk="$BASE/.shot_pkg"; w=$(command -v cwebp 2>/dev/null); [ -n "$w" ] && { printf '%s' "$w"; return 0; }
+  # install once; a failed install (mirror down) is tried again after 6 hours, never in a tight loop
+  [ -f "$mk" ] && [ $(( $(date +%s) - $(stat -c %Y "$mk" 2>/dev/null || echo 0) )) -lt 21600 ] && return 1
+  : > "$mk"; { yes '' | timeout 300 pkg install -y libwebp; } >/dev/null 2>&1
+  w=$(command -v cwebp 2>/dev/null); [ -n "$w" ] || return 1
+  rm -f "$mk"; printf '%s' "$w"; }
+shot_send(){ local ask="$1" cw me png="$BASE/.shot.png" out="$BASE/.shot.webp" w=0 h=0 rs=() sz sum code q
+  cw=$(shot_cwebp) || return 0
+  me=$(id -u); rm -f "$png" "$out"
+  root "timeout 20 screencap -p > '$png' 2>/dev/null; chown $me:$me '$png' 2>/dev/null; chmod 600 '$png' 2>/dev/null" >/dev/null 2>&1
+  [ "$(head -c 8 "$png" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ] || { rm -f "$png"; return 0; }   # a real PNG, else nothing
+  read -r a1 a2 a3 a4 b1 b2 b3 b4 < <(od -An -tu1 -j16 -N8 "$png" 2>/dev/null)
+  w=$(( (${a1:-0}<<24) | (${a2:-0}<<16) | (${a3:-0}<<8) | ${a4:-0} )); h=$(( (${b1:-0}<<24) | (${b2:-0}<<16) | (${b3:-0}<<8) | ${b4:-0} ))
+  if [ "$w" -ge "$h" ] && [ "$w" -gt 720 ]; then rs=(-resize 720 0); h=$(( h * 720 / w )); w=720
+  elif [ "$h" -gt "$w" ] && [ "$h" -gt 720 ]; then rs=(-resize 0 720); w=$(( w * 720 / h )); h=720; fi
+  for q in 55 35; do   # about 30-60 KB; a very busy screen gets a second, smaller try
+    rm -f "$out"; nice -n 10 timeout 40 "$cw" -quiet -q "$q" -m 3 "${rs[@]}" "$png" -o "$out" >/dev/null 2>&1
+    sz=$(wc -c < "$out" 2>/dev/null || echo 0); [ "${sz:-0}" -gt 0 ] && [ "$sz" -le 250000 ] && break
+  done
+  rm -f "$png"
+  [ "${sz:-0}" -gt 0 ] && [ "$sz" -le 250000 ] || { rm -f "$out"; return 0; }
+  sum=$(md5sum "$out" 2>/dev/null | cut -c1-32)
+  local last full; last=$(cat "$BASE/.shot.sum" 2>/dev/null); full=$(stat -c %Y "$BASE/.shot.sum" 2>/dev/null || echo 0)
+  if [ "$ask" = 0 ] && [ -n "$sum" ] && [ "$sum" = "$last" ] && [ $(( $(date +%s) - full )) -lt 1800 ]; then
+    # same screen as the last picture sent (within 30 min): only say so
+    api POST '/api/device/shot?same=1' '{}'
+    [ "$HTTP" = 200 ] && [ "$(jq -r '.had' <<<"$RESP" 2>/dev/null)" = false ] && rm -f "$BASE/.shot.sum"   # the website lost it: send it in full next time
+  else
+    code=$(curl -sS --connect-timeout 15 -m 60 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: image/webp' \
+      --data-binary @"$out" "$SERVER/api/device/shot?w=$w&h=$h" 2>/dev/null)
+    [ "$code" = 200 ] && printf '%s' "$sum" > "$BASE/.shot.sum"
+  fi
+  rm -f "$out"; return 0; }
 loop(){
   say "Agent online → $SERVER  (device $DEVICE_ID). Ctrl+C to stop."
   # One time (from v0.2.7 and older): the old Get-key park also stopped OTHER clones (off + .dgkpause) and never let them
@@ -2449,6 +2501,7 @@ loop(){
       DEVICE_TOKEN=''; save_conf; ensure_linked; continue
     fi
     hw_pin "$body"
+    shot_cfg "$body"
     if [ "$HTTP" = 200 ] && [ "$(jq -r '.licensed' <<<"$body")" = false ]; then
       [ "${NOKEY:-0}" = 1 ] || say 'No active key on this cloud phone. Bind a key on the website (Key Panel).'
       NOKEY=1; LAST_REV=-1
@@ -2458,6 +2511,7 @@ loop(){
       sleep "$POLL"; continue
     fi
     NOKEY=0
+    shot_tick                                          # screen picture for the phone card (background, every 5 min / on Refresh)
     if [ $((tick % 60)) = 1 ]; then remove_reporter; fi
     if [ $((tick % 6)) = 5 ]; then mem_boost; fi       # Memory Mode Extreme: zram once per boot + trim every 5 min
     if [ $((tick % 30)) = 3 ]; then termux_guard; fi   # Termux is never the one Android closes   # old DENG files, now and then
