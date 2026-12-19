@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.19-6"
-AGENT_LABEL="v0.8.7"
+AGENT_VERSION="2026.12.20-1"
+AGENT_LABEL="v0.8.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1429,7 +1429,7 @@ declare -A INV_SEEN=()
 inv_pkg_of(){ # path -> pkg
   local f="$1" p u
   case "$f" in "$EXT_ROOT"/*) p=${f#"$EXT_ROOT"/}; p=${p%%/*}; allowed "$p" && { printf '%s' "$p"; return 0; };; esac
-  u=${f##*/deng_inv_}; u=${u%.json}
+  u=${f##*/}; u=${u#deng_inv_}; u=${u#deng_mon_}; u=${u%.json}
   for p in "${APPS[@]}"; do [ "$(user_of "$p")" = "$u" ] && { printf '%s' "$p"; return 0; }; done
   return 1; }
 inv_post(){ curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$2" "$SERVER$1" 2>/dev/null; }
@@ -1896,14 +1896,16 @@ inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
   exec_map
   local cmd='' d p line mt f tmp="$BASE/.inv.$$" pkg code
-  for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] && cmd+="stat -c '%Y|%n' '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_inv_*.json '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_cat_*.json 2>/dev/null; "; done
-  while IFS= read -r d; do [ -n "$d" ] || continue; cmd+="for w in '$d/Workspace' '$d/workspace'; do [ -d \"\$w\" ] && stat -c '%Y|%n' \"\$w\"/deng_inv_*.json \"\$w\"/deng_cat_*.json 2>/dev/null; done; "; done < <(printf '%s\n' "$SD_DIR"; [ "$ARX_N" -gt 0 ] && arx_dirs || printf '%s\n' "$ARX_DIR")
+  for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] && cmd+="stat -c '%Y|%n' '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_inv_*.json '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_cat_*.json '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_mon_*.json 2>/dev/null; "; done
+  while IFS= read -r d; do [ -n "$d" ] || continue; cmd+="for w in '$d/Workspace' '$d/workspace'; do [ -d \"\$w\" ] && stat -c '%Y|%n' \"\$w\"/deng_inv_*.json \"\$w\"/deng_cat_*.json \"\$w\"/deng_mon_*.json 2>/dev/null; done; "; done < <(printf '%s\n' "$SD_DIR"; [ "$ARX_N" -gt 0 ] && arx_dirs || printf '%s\n' "$ARX_DIR")
   while IFS= read -r line; do
     mt=${line%%|*}; f=${line#*|}; [[ "$mt" =~ ^[0-9]+$ ]] || continue
     [ "${INV_SEEN[$f]:-}" = "$mt" ] && continue
     root "head -c 600000 '$f'" > "$tmp" 2>/dev/null; jq -e '.game' "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; continue; }
     case "$f" in
       */deng_cat_*) jq -c '{data: .}' "$tmp" > "$tmp.b" 2>/dev/null && code=$(inv_post /api/device/inv-cat "$tmp.b");;
+      # Monitor (Dec 20): who is in this account's game server and where, written every 30 s by the reader
+      */deng_mon_*) if pkg=$(inv_pkg_of "$f"); then jq -c --arg pkg "$pkg" '{pkg: $pkg, data: .}' "$tmp" > "$tmp.b" 2>/dev/null && code=$(inv_post /api/device/mon "$tmp.b"); else code=200; fi;;
       *) if pkg=$(inv_pkg_of "$f"); then jq -c --arg pkg "$pkg" '{pkg: $pkg, data: .}' "$tmp" > "$tmp.b" 2>/dev/null && code=$(inv_post /api/device/inv "$tmp.b")
            inv_old_check "$pkg" "$f" "$tmp"
          else code=200; fi;;   # a player not on this phone: nothing to send
