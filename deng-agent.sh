@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.19-5"
-AGENT_LABEL="v0.8.6"
+AGENT_VERSION="2026.12.19-6"
+AGENT_LABEL="v0.8.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2209,7 +2209,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
   # read-only files written by the in-game reader in Fish It: the game's remote names, its own trade code (when the
   # executor can show it) and what the server sent on its trade remotes. Features use the real ones instead of guessing.
   local rf ws pre lim
-  for pre in remotes:60000 trade_events:30000 trade_calls:60000 tradesrc:150000; do lim=${pre#*:}; pre=${pre%%:*}; rf=""
+  for pre in area:20000 remotes:60000 trade_events:30000 trade_calls:60000 tradesrc:150000; do lim=${pre#*:}; pre=${pre%%:*}; rf=""
     echo; echo "===== GAME ${pre^^} (read-only; newest one) ====="
     while IFS= read -r ws; do [ -n "$ws" ] || continue
       f=$(root "ls -t $ws/deng_${pre}_*.txt 2>/dev/null | head -n 1" 2>/dev/null)
