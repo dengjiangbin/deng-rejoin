@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.19-4"
-AGENT_LABEL="v0.8.5"
+AGENT_VERSION="2026.12.19-5"
+AGENT_LABEL="v0.8.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -361,6 +361,11 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     if [ "$r" = 1 ] && { [ "$st" = joining ] || [ "$st" = dc ]; }; then
       if cap_check "$pkg" "$ps"; then st=captcha; fi
     elif [ -e "$CAPD/$pkg" ]; then rm -f "$CAPD/$pkg" "$CAPD/$pkg.ev" 2>/dev/null; fi   # in game / closed: forget it
+    # Facelock: a running clone stuck out of the game (joining / disconnected) may be held at the age-verification wall.
+    # Checked only while NOT in game and only if it was not a captcha; an in-game clone is never marked.
+    if [ "$r" = 1 ] && [ "$st" != captcha ] && { [ "$st" = joining ] || [ "$st" = dc ]; }; then
+      if face_check "$pkg" "$ps"; then st=facelock; fi
+    elif [ -e "$FACED/$pkg" ]; then rm -f "$FACED/$pkg" "$FACED/$pkg.ev" 2>/dev/null; fi
     # Rejoining: the monitor (or the website's rejoin button) is bringing back a clone that was in the game and dropped,
     # crashed or was closed. Its marker ~/.code616/rj/<pkg> is written when it decides to rejoin and cleared once back in game.
     of="$RJD/$pkg"
@@ -1936,6 +1941,33 @@ cap_check(){
   fi
   return 0
 }
+# ---- Facelock: Roblox's age / face verification wall ----
+# When an account is blocked from joining any experience until it verifies its age, the clone stays running and signed in
+# but never reaches the game. We DETECT and report that state ("facelock") so the clone is labelled and the monitor stops
+# rejoining it — a pointless churn that only flags the account more. We never attempt the verification itself; the member
+# does that manually (e.g. in a browser). Detection reads the clone's own client log for the verification wording, exactly
+# like the captcha check, and records the matched lines (tokens blanked) for the report so the wording can be confirmed.
+FACE_RE='age[ _-]?(verif|estimat)|verif[a-z]*[ _-]?(age|identity)|facial[ _-]?age|verify[ _-]?your[ _-]?age|id[ _-]?verification|identity[ _-]?verification|age[ _-]?(check|gate|restrict)'
+FACE_EV="$BASE/.facelock_ev"; FACED="${C616_CFG%/*}/face"   # shared dir so the Termux monitor can read it and skip rejoin
+face_check(){
+  local pkg="$1" since="$2" now hit c found s0 f; now=$(date +%s)
+  allowed "$pkg" || return 1
+  [[ "$since" =~ ^[0-9]+$ ]] || since=$((now - 1800))
+  f="$FACED/$pkg"
+  if [ -f "$f" ]; then read -r c found s0 < "$f" 2>/dev/null
+    if [[ "$c" =~ ^[0-9]+$ ]] && [ "${s0:-}" = "$since" ] && [ $((now - c)) -lt 60 ]; then [ "${found:-0}" = 1 ]; return; fi
+  fi
+  mkdir -p "$FACED" 2>/dev/null
+  hit=$(root "f=\$(ls -t /data/data/$pkg/files/appData/logs/*.log /data/data/$pkg/files/appData/logs/*.txt 2>/dev/null | head -1); [ -n \"\$f\" ] && [ \"\$(stat -c %Y \"\$f\" 2>/dev/null || echo 0)\" -ge $since ] && grep -iE '$FACE_RE' \"\$f\" 2>/dev/null | tail -n 4" 2>/dev/null)
+  if [ -z "$hit" ]; then printf '%s 0 %s\n' "$now" "$since" > "$f" 2>/dev/null; return 1; fi
+  printf '%s 1 %s\n' "$now" "$since" > "$f" 2>/dev/null
+  local ev; ev=$(printf '%s' "$hit" | tr -d '\r' | sed -E 's/\.ROBLOSECURITY[^ ;]*/.ROBLOSECURITY=<hidden>/g; s/[A-Za-z0-9_+\/=.-]{40,}/<long>/g' | cut -c1-220)
+  if [ "$(cat "$f.ev" 2>/dev/null)" != "$ev" ]; then printf '%s' "$ev" > "$f.ev" 2>/dev/null
+    { printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$pkg"; printf '%s\n' "$ev" | sed 's/^/    /'; } >> "$FACE_EV" 2>/dev/null
+    tail -n 60 "$FACE_EV" > "$FACE_EV.t" 2>/dev/null && mv -f "$FACE_EV.t" "$FACE_EV" 2>/dev/null
+  fi
+  return 0
+}
 SCRX='{}'
 scan_scripts(){ SCRX=$(local_scripts | awk '{printf "%s\t%s\n", $1, $4}' | jq -Rnc '[inputs | split("\t") | {(.[0]): .[1]}] | add // {}' 2>/dev/null) || SCRX='{}'; [ -n "$SCRX" ] || SCRX='{}'; }
 
@@ -2244,6 +2276,20 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
   } 2>/dev/null
   echo; echo "===== CAPTCHA (clone log lines that matched) ====="
   if [ -s "$BASE/.captcha_ev" ]; then tail -n 40 "$BASE/.captcha_ev" 2>/dev/null; else echo "  (no captcha seen)"; fi
+  echo; echo "===== AGE / FACE VERIFICATION — facelock (clone log lines that matched) ====="
+  if [ -s "$FACE_EV" ]; then tail -n 40 "$FACE_EV" 2>/dev/null; else echo "  (no facelock seen)"; fi
+  echo; echo "===== STUCK/ACTIVE CLONE LOG TAILS (tokens blanked; to confirm the real verification wording) ====="
+  { local _p _f _n=0
+    for _p in "${APPS[@]}"; do
+      [ $_n -ge 8 ] && break
+      _f=$(root "ls -t /data/data/$_p/files/appData/logs/*.log /data/data/$_p/files/appData/logs/*.txt 2>/dev/null | head -1" 2>/dev/null)
+      [ -n "$_f" ] || continue
+      [ "$(root "stat -c %Y '$_f' 2>/dev/null || echo 0" 2>/dev/null)" -ge $(( $(date +%s) - 1200 )) ] || continue   # touched in the last 20 min
+      _n=$((_n+1)); echo "  --- ${_p##*.} ---"
+      root "tail -n 10 '$_f' 2>/dev/null" 2>/dev/null | tr -d '\r' | sed -E 's/\.ROBLOSECURITY[^ ;]*/.ROBLOSECURITY=<hidden>/g; s/[A-Za-z0-9_+\/=.-]{40,}/<long>/g' | cut -c1-200 | sed 's/^/    /'
+    done
+    [ $_n -eq 0 ] && echo "  (no recent client logs)"
+  } 2>/dev/null
   echo; echo "===== AUTO PRIVATE SERVER (recent) ====="
   if [ -f "$BASE/.pslast" ]; then tail -n 20 "$BASE/.pslast" 2>/dev/null; else echo "  (auto private server not used yet)"; fi
   echo; echo "===== LAST DELTA KEY PUSH (trace) ====="; cat "$BASE/.keytrace" 2>/dev/null || echo "  (no push since v4.44)"
