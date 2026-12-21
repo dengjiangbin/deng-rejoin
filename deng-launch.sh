@@ -57,7 +57,7 @@ login(){
   while true; do
     tty_fix
     printf 'Username: '; IFS= read -r u </dev/tty
-    printf 'Password: '; stty -echo 2>/dev/null </dev/tty; IFS= read -r p </dev/tty; stty echo 2>/dev/null </dev/tty; printf '\n'
+    printf 'Password: '; IFS= read -r p </dev/tty   # shown while typing: members kept mistyping a password they could not see
     [ -n "$u" ] && [ -n "$p" ] || { say 'Enter username and password.'; continue; }
     out=$(curl -sS -m 15 -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' \
           --data-binary "$(jq -nc --arg u "$u" --arg p "$p" '{username:$u,password:$p}')" "$SERVER/api/login" 2>/dev/null)
@@ -377,8 +377,8 @@ menu(){
     fi
   done
 }
-gate
 update_tools
+gate
 [ -f "$NOAUTO" ] || autostart_install   # keeps the Termux hook current (it also carries the Auto Start marker)
 agent_start
 agent_keepalive   # keep the agent alive and self-heal from a bad release, without anyone reopening DENG
