@@ -377,11 +377,11 @@ menu(){
     fi
   done
 }
+kb_fix   # first: on Samsung-type keyboards typing (username, password, key) does not reach Termux without it
 update_tools
 gate
 [ -f "$NOAUTO" ] || autostart_install   # keeps the Termux hook current (it also carries the Auto Start marker)
 agent_start
 agent_keepalive   # keep the agent alive and self-heal from a bad release, without anyone reopening DENG
-kb_fix
 auto_run
 menu
