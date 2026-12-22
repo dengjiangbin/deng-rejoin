@@ -1,10 +1,10 @@
-<p align="center"><a href="https://rejoin.deng.my.id/?src=github"><img src="media/banner.png" alt="DENG Rejoin: auto rejoin Roblox di cloud phone" width="720"></a></p>
+<p align="center"><a href="https://dengrejoin.com/?src=github"><img src="media/banner.png" alt="DENG Rejoin: auto rejoin Roblox di cloud phone" width="720"></a></p>
 
 # DENG Rejoin: Auto Rejoin Roblox di Cloud Phone
 
 **DENG Rejoin** adalah tool auto rejoin Roblox untuk cloud phone Android. Clone yang disconnect, crash, atau kena kick langsung masuk lagi ke private server kamu, walau layar mati.
 
-**Website: [rejoin.deng.my.id](https://rejoin.deng.my.id/?src=github)** · [Panduan](https://rejoin.deng.my.id/panduan) · [YouTube](https://www.youtube.com/@DENGRejoin) · [Discord](https://discord.gg/gloomve)
+**Website: [dengrejoin.com](https://dengrejoin.com/?src=github)** · [Panduan](https://dengrejoin.com/panduan) · [YouTube](https://www.youtube.com/@DENGRejoin) · [Discord](https://discord.gg/gloomve)
 
 ## Fitur
 
@@ -19,7 +19,7 @@
 
 Yang dibutuhkan: cloud phone Android yang sudah root, [Termux dari F-Droid](https://f-droid.org/packages/com.termux/), dan clone Roblox.
 
-1. [Daftar akun](https://rejoin.deng.my.id/?src=github) DENG Rejoin.
+1. [Daftar akun](https://dengrejoin.com/?src=github) DENG Rejoin.
 2. Jalankan perintah ini di Termux:
 
    ```sh
@@ -31,17 +31,17 @@ Yang dibutuhkan: cloud phone Android yang sudah root, [Termux dari F-Droid](http
 
 Lain kali cukup buka Termux, atau ketik `start deng`.
 
-Langkah lengkap: [Cara auto rejoin Roblox di cloud phone](https://rejoin.deng.my.id/panduan/auto-rejoin-roblox-cloud-phone)
+Langkah lengkap: [Cara auto rejoin Roblox di cloud phone](https://dengrejoin.com/panduan/auto-rejoin-roblox-cloud-phone)
 
 ## Panduan
 
-- [Roblox disconnect saat AFK: arti error 277, 278, 268](https://rejoin.deng.my.id/panduan/roblox-disconnect-saat-afk)
-- [Server luck Fish It: arti x2, x4, x8](https://rejoin.deng.my.id/panduan/server-luck-fish-it)
-- [Cek inventory Fish It tanpa buka game](https://rejoin.deng.my.id/panduan/cek-inventory-fish-it)
+- [Roblox disconnect saat AFK: arti error 277, 278, 268](https://dengrejoin.com/panduan/roblox-disconnect-saat-afk)
+- [Server luck Fish It: arti x2, x4, x8](https://dengrejoin.com/panduan/server-luck-fish-it)
+- [Cek inventory Fish It tanpa buka game](https://dengrejoin.com/panduan/cek-inventory-fish-it)
 
 ## English
 
-DENG Rejoin is a Roblox auto-rejoin tool for rooted Android cloud phones. When a clone disconnects, crashes or gets kicked, it is opened again and sent back to your private server. Everything is controlled from one dashboard at [rejoin.deng.my.id](https://rejoin.deng.my.id/?src=github).
+DENG Rejoin is a Roblox auto-rejoin tool for rooted Android cloud phones. When a clone disconnects, crashes or gets kicked, it is opened again and sent back to your private server. Everything is controlled from one dashboard at [dengrejoin.com](https://dengrejoin.com/?src=github).
 
 ---
 
