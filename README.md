@@ -1,167 +1,48 @@
-# DENG Tool: Rejoin v1.0.0
+<p align="center"><a href="https://rejoin.deng.my.id/?src=github"><img src="media/banner.png" alt="DENG Rejoin: auto rejoin Roblox di cloud phone" width="720"></a></p>
 
-**DENG** means **Device Engine for Networked Game Rejoin**.
+# DENG Rejoin: Auto Rejoin Roblox di Cloud Phone
 
-DENG Tool: Rejoin is a Termux-based Android/cloud-phone utility that helps you open, reopen, and reconnect the official Roblox Android app on your own device. It is a local phone agent, not a gameplay bot.
+**DENG Rejoin** adalah tool auto rejoin Roblox untuk cloud phone Android. Clone yang disconnect, crash, atau kena kick langsung masuk lagi ke private server kamu, walau layar mati.
 
-## Quick install for Termux (beginner order)
+**Website: [rejoin.deng.my.id](https://rejoin.deng.my.id/?src=github)** · [Panduan](https://rejoin.deng.my.id/panduan) · [YouTube](https://www.youtube.com/@DENGRejoin) · [Discord](https://discord.gg/gloomve)
 
-1. **Download Termux** — Install from [F-Droid](https://f-droid.org/) and open it.
-2. **Configure Root & Termux** — If you use Magisk, Kitsune, KernelSU, LSPosed, or Root Permission: open it → **Superuser** → allow **Termux**. If Termux is not listed, skip.
-3. **Prepare Termux** — Update (and optionally install tools):
+## Fitur
 
-```sh
-pkg update -y && pkg upgrade -y
-```
+- **Auto rejoin** untuk semua clone di semua cloud phone, diatur dari satu dashboard
+- **Grid otomatis**: jendela clone tetap rapi setiap rejoin
+- **Uptime 24 jam** untuk setiap clone
+- **Memory Mode** supaya clone lebih ringan
+- **Inventory live** untuk Fish It, Steal An Egg, dan lainnya
+- **DENG Monitor** untuk Fish It: server luck, event, dan alert ke Discord. Versi gratis berisi stats dan inventory untuk 2 akun.
 
-```sh
-pkg install -y curl git python sqlite
-```
+## Cara pasang
 
-4. **Open DENG Tool: Rejoin Panel** (Discord) → **Select Version** → choose a **Stable** release → copy **Mobile Copy** (or use `curl -fsSL https://rejoin.deng.my.id/install/latest -o install.sh && bash install.sh` for the current public stable).
-5. **Paste** that command into Termux and run it once.
-6. **Open DENG Tool: Rejoin**:
+Yang dibutuhkan: cloud phone Android yang sudah root, [Termux dari F-Droid](https://f-droid.org/packages/com.termux/), dan clone Roblox.
 
-```sh
-deng-rejoin
-```
+1. [Daftar akun](https://rejoin.deng.my.id/?src=github) DENG Rejoin.
+2. Jalankan perintah ini di Termux:
 
-7. **Enter License Key** — Menu option **1**.
-8. **First Time Setup** — Menu option **2** (full label: First Time Setup Config).
-9. **Start** — Menu option **4**.
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/install-deng.sh | bash
+   ```
 
-The main menu also shows **Setup Status** and **New User Help** (option **5**).
+3. Login dengan akun tadi, lalu pasang key dari Key Panel.
+4. Tempel link private server di menu Map, lalu tekan **Start all**.
 
-**Beginner walkthrough:** [docs/NEW_USER_TERMUX_GUIDE.md](docs/NEW_USER_TERMUX_GUIDE.md)
+Lain kali cukup buka Termux, atau ketik `start deng`.
 
-### Developers / testing only
+Langkah lengkap: [Cara auto rejoin Roblox di cloud phone](https://rejoin.deng.my.id/panduan/auto-rejoin-roblox-cloud-phone)
 
-Internal `main-dev` installs are **not** public. Owners and testers use the fixed installer `GET /install/test/latest` from **Select Version** (license + Discord allowlist); legacy signed `/install/dev/main?…` is still supported. Do not use the moving GitHub raw `main` installer for public users.
+## Panduan
 
-### Release manifest (repo owners)
+- [Roblox disconnect saat AFK: arti error 277, 278, 268](https://rejoin.deng.my.id/panduan/roblox-disconnect-saat-afk)
+- [Server luck Fish It: arti x2, x4, x8](https://rejoin.deng.my.id/panduan/server-luck-fish-it)
+- [Cek inventory Fish It tanpa buka game](https://rejoin.deng.my.id/panduan/cek-inventory-fish-it)
 
-Optional entries in `data/rejoin_versions.json` plus GitHub tags power the panel list. Env: `REJOIN_VERSIONS_MANIFEST`, `REJOIN_PUBLIC_BETA`, `REJOIN_ADMIN_SHOW_DEV`.
+## English
 
-## What To Prepare
+DENG Rejoin is a Roblox auto-rejoin tool for rooted Android cloud phones. When a clone disconnects, crashes or gets kicked, it is opened again and sent back to your private server. Everything is controlled from one dashboard at [rejoin.deng.my.id](https://rejoin.deng.my.id/?src=github).
 
-- Android cloud phone or Android device
-- Termux installed
-- Roblox installed
-- Internet connection
-- Termux storage permission
-- Optional root permission for stronger restart
-- Optional Termux:Boot for auto-start after reboot
-- Optional Roblox game/private-server URL for direct join
+---
 
-Root is optional. Without root, DENG can open Roblox but may not force-stop it first. With root enabled, DENG can force-stop the configured Roblox package before relaunching.
-
-## Start Menu
-
-```sh
-deng-rejoin
-```
-
-Menu options:
-
-- Enter / Update License Key
-- First Time Setup Config
-- Setup / Edit Config
-- Start
-- New User Help
-
-## Manual Commands
-
-```sh
-deng-rejoin-setup
-deng-rejoin-status
-deng-rejoin-start
-deng-rejoin-stop
-deng-rejoin-logs
-deng-rejoin-reset
-```
-
-## Setup Experience
-
-Setup is a guided Termux menu, not a raw JSON editor. First-time setup walks through Roblox packages/account names, Roblox public/private link, optional Discord webhook, optional snapshot and webhook interval only when webhook is enabled, and Save And Start.
-
-The Roblox Package screen scans Android for Roblox-related packages, marks `com.roblox.client` as recommended when found, lets you choose detected packages, and supports **manual package entry** for clones. Detection uses **hint fragments** (e.g. `roblox`, `rblx`, `blox`, plus optional extra hints you add for your clone’s naming pattern). Account names like `Main`, `Alt 1`, or a Roblox username are safe display names; **Unknown** is shown if you skip a name — launch still works. DENG never reads Roblox cookies, tokens, passwords, or session files.
-
-Advanced direct commands:
-
-```sh
-python ~/.deng-tool/rejoin/agent/deng_tool_rejoin.py --once
-python ~/.deng-tool/rejoin/agent/deng_tool_rejoin.py enable-boot
-```
-
-## Market-Style Launcher
-
-Recommended:
-
-```sh
-deng-rejoin
-```
-
-Android 12+ / common:
-
-```sh
-python /sdcard/Download/deng-rejoin.py
-```
-
-Android 10 / fallback:
-
-```sh
-python /sdcard/download/deng-rejoin.py
-```
-
-If public storage is unavailable, DENG also creates:
-
-```sh
-~/.deng-tool/rejoin/launcher/deng-rejoin.py
-```
-
-## What DENG Does
-
-- Opens Roblox
-- Opens Roblox deep links or Roblox web/private-server URLs
-- Optionally force-stops Roblox first when root is enabled
-- Launches one or more configured Roblox packages
-- Optionally sends safe Discord webhook status updates
-- Optionally attaches phone snapshots when explicitly enabled
-- Optionally previews/applies App Cloner window layout values when accessible
-- Runs a local auto-rejoin supervisor
-- Records rejoin attempts, heartbeats, and events in SQLite
-- Writes readable local logs
-- Diagnoses Android/Termux/root/package/path problems
-
-## What DENG Does Not Do
-
-DENG Tool: Rejoin does not ask for Roblox login, cookies, `.ROBLOSECURITY`, browser cookies, session tokens, two-factor codes, or account credentials.
-
-It does not automate gameplay, auto farm, run gameplay macros, bypass AFK systems, solve captchas, bypass anti-cheat, edit memory, manipulate packets, inject scripts, execute exploits, fake user activity, provide a hidden remote shell, or allow arbitrary remote command execution.
-
-## Runtime Paths
-
-- App directory: `~/.deng-tool/rejoin`
-- Config: `~/.deng-tool/rejoin/config.json`
-- SQLite DB: `~/.deng-tool/rejoin/data/rejoin.sqlite3`
-- Logs: `~/.deng-tool/rejoin/logs/agent.log`
-- PID: `~/.deng-tool/rejoin/run/agent.pid`
-- Lock: `~/.deng-tool/rejoin/run/agent.lock`
-
-## GitHub
-
-- Repo: https://github.com/dengjiangbin/deng-tool-rejoin
-- Public installs use **Discord → DENG Tool: Rejoin Panel → Select Version**, or directly: `curl -fsSL https://rejoin.deng.my.id/install/latest -o install.sh && bash install.sh` (pinned versions: `/install/v1.0.0`, etc.).
-- Internal **main-dev** panel copy uses `/install/test/latest` (license + owner/tester allowlist); legacy signed `/install/dev/main?…` remains. Not shown to public users.
-
-## More Docs
-
-- **[New user Termux setup (step-by-step)](docs/NEW_USER_TERMUX_GUIDE.md)**
-- [Public install guide](docs/PUBLIC_INSTALL.md)
-- [Internal test install](docs/INTERNAL_TEST_INSTALL.md) (owner/testers — not public stable)
-- [Public user guide](docs/PUBLIC_USER_GUIDE.md)
-- [Troubleshooting](docs/TROUBLESHOOTING.md)
-- [Root mode](docs/ROOT_MODE.md)
-- [Termux:Boot](docs/TERMUX_BOOT_PUBLIC.md)
-- [Android paths](docs/ANDROID_VERSION_PATHS.md)
-- [Security](SECURITY.md)
+DENG Rejoin adalah tool pihak ketiga dan tidak berafiliasi dengan Roblox. Lapor masalah keamanan: [SECURITY.md](SECURITY.md)
