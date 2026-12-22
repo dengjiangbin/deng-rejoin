@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.23-1"
-AGENT_LABEL="v0.8.9"
+AGENT_VERSION="2026.12.23-2"
+AGENT_LABEL="v0.9.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
 POLL=5
@@ -179,6 +179,27 @@ api(){ # api METHOD PATH [json]  -> sets globals RESP (body) and HTTP (status)
   # reply is now an empty JSON object, and a 2xx with it counts as a failed call (502) so nothing acts on it.
   if [ -n "$RESP" ] && ! jq -e . >/dev/null 2>&1 <<<"$RESP"; then RESP='{}'; [[ "$HTTP" == 2* ]] && HTTP=502; fi
 }
+# ---------- second address (api.dengrejoin.com, Dec 23) ----------
+# Same server under DENG's own name. The phone tries it quietly in the background (once a few minutes after the start,
+# then every 3 h) and reports the result with its heartbeat. The usual address stays in use until the website answers
+# door:"api" for this phone AND this phone's own last try worked. Two failed heartbeats in a row = back to the usual
+# address at once, and the second one is left alone for 30 min. Only this loop changes; Start/Stop work keeps the usual one.
+API2="https://api.dengrejoin.com"; DOOR_F="$BASE/.door"; HOME_SRV=""; DOOR_NEXT=0; DOOR_HOLD=0; DOOR_BAD=0
+door_try(){ local o rc ms
+  o=$(curl -sS --connect-timeout 10 -m 20 -w '\n%{http_code} %{time_total}' "$API2/api/health" 2>/dev/null </dev/null); rc=$?
+  ms=$(awk '{printf "%d",$2*1000}' <<<"${o##*$'\n'}"); [ $rc = 0 ] && ! grep -q '"ok":true' <<<"$o" && rc=999
+  printf '{"rc":%d,"code":%d,"ms":%d,"at":%d}\n' "$rc" "$(awk '{print $1+0}' <<<"${o##*$'\n'}")" "${ms:-0}" "$(date +%s)" > "$DOOR_F.t" && mv -f "$DOOR_F.t" "$DOOR_F"; }
+door_json(){ local j; j=$(jq -c --arg s "$SERVER" --arg a "$API2" 'select(type=="object")|.on=($s==$a)' "$DOOR_F" 2>/dev/null | head -1); printf '%s' "${j:-null}"; }
+door_tick(){ local n; n=$(date +%s)   # $1 = heartbeat answer; HTTP = its status
+  [ -n "$HOME_SRV" ] || { HOME_SRV="$SERVER"; DOOR_NEXT=$((n + 120 + RANDOM % 300)); }
+  if [ "$n" -ge "$DOOR_NEXT" ]; then DOOR_NEXT=$((n + 10800)); ( exec 3>&-; door_try ) >/dev/null 2>&1 & fi
+  if [ "$SERVER" = "$API2" ]; then
+    case "$HTTP" in 200|401) DOOR_BAD=0;; *) DOOR_BAD=$((DOOR_BAD+1));; esac
+    if [ "$DOOR_BAD" -ge 2 ]; then SERVER="$HOME_SRV"; DOOR_BAD=0; DOOR_HOLD=$((n + 1800)); say "Second address stopped answering: back to the usual one."
+    elif [ "$HTTP" = 200 ] && [ "$(jq -r '.door // ""' <<<"$1" 2>/dev/null)" != api ]; then SERVER="$HOME_SRV"; fi
+  elif [ "$HTTP" = 200 ] && [ "$n" -ge "$DOOR_HOLD" ] && [ "$(jq -r '.door // ""' <<<"$1" 2>/dev/null)" = api ] && [ "$(jq -r '.rc' "$DOOR_F" 2>/dev/null)" = 0 ]; then
+    SERVER="$API2"; DOOR_BAD=0; fi
+  return 0; }
 # Phone name from the device itself (root): cloud-phone ID if the provider sets one,
 # else the device name, else model; plus 4 chars of android_id so phones never collide.
 # Hardware ID of this cloud phone (needs root). A hash of identifiers that stay the same
@@ -2586,7 +2607,8 @@ loop(){
     fi
     tick=$((tick+1))
     st=$(probe_status)
-    api POST /api/device/heartbeat "$(jq -nc --argjson s "$st" '{status:$s}')"; body=$RESP
+    api POST /api/device/heartbeat "$(jq -nc --argjson s "$st" --argjson d "$(door_json)" '{status:$s,door:$d}')"; body=$RESP
+    door_tick "$body"
     if [ "$HTTP" = 401 ]; then
       say 'Phone session ended (password changed?). Re-joining with the start deng login...'
       DEVICE_TOKEN=''; save_conf; ensure_linked; continue
