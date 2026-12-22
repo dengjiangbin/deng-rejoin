@@ -86,7 +86,7 @@ curl_ok(){ curl --version >/dev/null 2>&1 && return 0
   curl --version >/dev/null 2>&1; }
 # Each file: GitHub first, then the same file served by the website, a few tries each.
 # Only a real script is kept (never an error page); the last error is kept to show the user.
-MIRROR="https://rejoin.deng.my.id/dl"
+MIRROR="https://dengrejoin.com/dl"
 fetch(){ local u t
   for u in "$RAW/$1" "$MIRROR/$1"; do
     for t in 1 2 3; do
