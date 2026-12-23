@@ -223,17 +223,41 @@ if [ "${1:-}" = --autostart-install ]; then autostart_install; exit 0; fi
 logout_ask(){ local a; tty_fix; printf 'Log out dari akun %s di cloud phone ini? [y/N]: ' "$USERNAME"; IFS= read -r a </dev/tty || return
   case "$a" in y|Y) logout; sleep 1; exit 0 ;; *) say 'Batal.'; sleep 1 ;; esac; }
 # ---- menu ----
+root_ok(){ su -c id 2>/dev/null </dev/null | grep 'uid=0' >/dev/null; }
+# The agent waits for root and looks again every 30 s. Root is on now: end that pause so the phone joins at once.
+root_wake(){ local p; grep -q '^Root not active' "$AGDIR/.why" 2>/dev/null || return 0
+  root_ok || return 1
+  p=$(agent_pid) || { agent_start; return 0; }
+  pkill -P "$p" -x sleep 2>/dev/null; return 0; }
+root_help(){ say ''; say 'Root belum aktif di cloud phone ini.'; say '1. Nyalakan Root di pengaturan aplikasi cloud phone.'
+  say '2. Buka Termux lagi. Kalau diminta izin Superuser, tekan Izinkan.'; say '3. Pilih Bind key lagi. Key kamu aman.'
+  printf 'Enter untuk lanjut...'; read -r _ </dev/tty; }
+bind_send(){ # key hwid -> CODE, BODY
+  local out
+  out=$(curl -sS -m 20 -w '\n%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+        --data-binary "$(jq -nc --arg c "$1" --arg h "$2" '{code:$c,hwid:$h}')" "$SERVER/api/keys/bind-here" 2>/dev/null) || out=$'\n000'
+  CODE=${out##*$'\n'}; BODY=${out%$'\n'*}; }
 bind_key(){
-  local h out code body k
-  h=$(deng_hwid) || { say 'Root diperlukan.'; sleep 1; return; }
+  local h k i
+  root_ok || { root_help; return; }
+  h=$(deng_hwid) || { root_help; return; }
+  root_wake
   tty_fix; printf 'Tempel DENG key (atau Enter batal): '; IFS= read -r k </dev/tty
   k=$(printf '%s' "$k" | tr -d ' \t' | tr a-z A-Z)
   [ -n "$k" ] || return
-  out=$(curl -sS -m 20 -w '\n%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-        --data-binary "$(jq -nc --arg c "$k" --arg h "$h" '{code:$c,hwid:$h}')" "$SERVER/api/keys/bind-here" 2>/dev/null) || out=$'\n000'
-  code=${out##*$'\n'}; body=${out%$'\n'*}
-  if [ "$code" = 200 ]; then say ''; say 'Key aktif untuk cloud phone ini.'; key_check >/dev/null 2>&1
-  else say ''; say "Gagal: $(printf '%s' "$body" | jq -r '.error // "server tidak terjangkau"' 2>/dev/null)"; fi
+  bind_send "$k" "$h"
+  # root was allowed a moment ago: the phone is still joining the website. Wait for it (up to 48 s) instead of failing.
+  for i in 1 2 3 4 5 6 7 8; do
+    case "$BODY" in *'Run start deng once'*) ;; *) break ;; esac
+    [ "$i" = 1 ] && say 'Cloud phone sedang masuk ke website, tunggu sebentar...'
+    root_wake; sleep 6; h=$(deng_hwid) || break; bind_send "$k" "$h"
+  done
+  say ''
+  if [ "$CODE" = 200 ]; then say 'Key aktif untuk cloud phone ini.'; key_check >/dev/null 2>&1
+  else case "$BODY" in
+    *'Run start deng once'*) say 'Cloud phone ini belum masuk ke website.'; say "Alasan: $(agent_why)"; say 'Key kamu aman, belum terpakai.' ;;
+    *) say "Gagal: $(printf '%s' "$BODY" | jq -r '.error // "server tidak terjangkau"' 2>/dev/null)" ;;
+  esac; fi
   printf 'Enter untuk lanjut...'; read -r _ </dev/tty
 }
 # Samsung-type keyboards may not deliver typing to Termux; this documented Termux setting fixes it.
@@ -318,6 +342,7 @@ update_all(){
 menu(){
   local new
   while true; do
+    root_wake >/dev/null 2>&1 </dev/null
     key_check >/dev/null 2>&1 </dev/null
     tool_ready >/dev/null 2>&1 </dev/null; new=0; tool_new && new=1
     tty_fix
