@@ -11,7 +11,7 @@ SERVER="$DEFAULT_SERVER"; [ -f "$SRVFILE" ] && SERVER="$(cat "$SRVFILE" 2>/dev/n
 SERVER="${SERVER%/}"
 CODE616="$HOME/code616.sh"
 AGENT="$HOME/deng-agent.sh"
-RAW="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main"
+RAW="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main"
 
 say(){ printf '%s\n' "$*"; }
 if [ -t 1 ]; then R=$'\033[1;31m'; DIM=$'\033[2m'; Z=$'\033[0m'; else R=; DIM=; Z=; fi

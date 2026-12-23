@@ -229,7 +229,7 @@ class InstallCommandTests(unittest.TestCase):
         )
         cmd = rv.build_full_install_command("dengjiangbin", "deng-tool-rejoin", info.install_ref)
         self.assertIn("refs/tags/v1.0.0", cmd)
-        self.assertIn("raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/refs/tags/v1.0.0/install.sh", cmd)
+        self.assertIn("raw.githubusercontent.com/dengjiangbin/deng-rejoin/refs/tags/v1.0.0/install.sh", cmd)
         self.assertNotIn("/main/", cmd)
         self.assertIn("DENG_REJOIN_INSTALL_REF=refs/tags/v1.0.0", cmd)
 
@@ -348,7 +348,7 @@ class InstallCommandTests(unittest.TestCase):
         cmd = rv.build_full_install_command("dengjiangbin", "deng-tool-rejoin", info.install_ref)
         self.assertIn("DENG_REJOIN_INSTALL_REF=refs/heads/main", cmd)
         self.assertIn(
-            "raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/refs/heads/main/install.sh",
+            "raw.githubusercontent.com/dengjiangbin/deng-rejoin/refs/heads/main/install.sh",
             cmd,
         )
 

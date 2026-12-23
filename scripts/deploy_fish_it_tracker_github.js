@@ -122,8 +122,8 @@ async function deleteFile(repo, filePath, message) {
 
   const tombstoneTargets = [
     { repo: REPO, path: 'dist/tracker.lua', note: 'retire fish-it dist path' },
-    { repo: 'dengjiangbin/deng-tool-rejoin', path: 'tracker.lua', note: 'retire deng-tool-rejoin root tracker.lua' },
-    { repo: 'dengjiangbin/deng-tool-rejoin', path: 'dist/tracker.lua', note: 'retire deng-tool-rejoin dist tracker.lua' },
+    { repo: 'dengjiangbin/deng-rejoin', path: 'tracker.lua', note: 'retire deng-tool-rejoin root tracker.lua' },
+    { repo: 'dengjiangbin/deng-rejoin', path: 'dist/tracker.lua', note: 'retire deng-tool-rejoin dist tracker.lua' },
     { repo: 'dengjiangbin/deng-fishtracker-dist', path: 'dist/tracker.lua', note: 'retire deng-fishtracker-dist dist tracker.lua' },
     { repo: 'dengjiangbin/deng-fishtracker-dist', path: 'tracker.lua', note: 'retire deng-fishtracker-dist root tracker.lua' },
   ];

@@ -8,8 +8,8 @@ const path = require('path');
 const fs = require('fs');
 
 const DIST_URL = 'https://raw.githubusercontent.com/dengjiangbin/deng-fishtracker-dist/main/dist/tracker.lua';
-const LEGACY_DIST_URL = 'https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/dist/tracker.lua';
-const ROOT_URL = 'https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/tracker.lua';
+const LEGACY_DIST_URL = 'https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/dist/tracker.lua';
+const ROOT_URL = 'https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/tracker.lua';
 
 function fetchHead(fetchUrl) {
   return new Promise((resolve, reject) => {

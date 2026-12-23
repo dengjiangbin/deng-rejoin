@@ -5,7 +5,7 @@
 set -u
 SETUP_CODE="${1:-}"
 SERVER="https://deng-rejoin.discloud.dev"
-RAW="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main"
+RAW="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 BIN="$PREFIX/bin"
 DENG="$HOME/.deng"

@@ -17,7 +17,7 @@
 --  Read-only: no gameplay automation, no remotes fired, no data mutated.
 --
 --  Usage:
---    loadstring(game:HttpGet("https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/tracker.lua"))()
+--    loadstring(game:HttpGet("https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/tracker.lua"))()
 --
 --  Kill switch:  _G.StopAutoFish = true
 -- ================================================================

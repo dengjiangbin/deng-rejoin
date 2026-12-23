@@ -15,10 +15,10 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.23-2"
-AGENT_LABEL="v0.9.0"
+AGENT_VERSION="2026.12.23-3"
+AGENT_LABEL="v0.9.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
-SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
+SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
 
 SERVER=""; DEVICE_TOKEN=""; DEVICE_ID=""; NAME=""
@@ -2453,7 +2453,7 @@ RELEASE_PUB="-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXVAvY5NPXCFrPDfJLkj8TXB
 sig_ok(){ local f="$1" n="$2" s="$BASE/.sig.tmp" p="$BASE/.release.pub" u
   command -v openssl >/dev/null 2>&1 && openssl pkeyutl -help 2>&1 | grep -q rawin || { say "Update check: openssl cannot verify signatures here; update skipped."; return 1; }
   printf '%b\n' "$RELEASE_PUB" > "$p"
-  for u in "https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/$n.sig?t=$(date +%s)" "https://dengrejoin.com/dl/$n.sig?t=$(date +%s)"; do
+  for u in "https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/$n.sig?t=$(date +%s)" "https://dengrejoin.com/dl/$n.sig?t=$(date +%s)"; do
     curl -fsSL -m 30 "$u" -o "$s" 2>/dev/null || continue
     base64 -d "$s" > "$s.bin" 2>/dev/null || continue
     if openssl pkeyutl -verify -pubin -inkey "$p" -rawin -in "$f" -sigfile "$s.bin" >/dev/null 2>&1; then rm -f "$s" "$s.bin"; return 0; fi
@@ -2463,7 +2463,7 @@ fetch_newer(){ local r u nv
   for r in 1 2; do
     for u in "$1?t=$(date +%s)" "api:$2" "https://dengrejoin.com/dl/$2?t=$(date +%s)"; do
       if [ "${u%%:*}" = api ]; then
-        curl -fsSL -m 60 -H 'Accept: application/vnd.github.raw' "https://api.github.com/repos/dengjiangbin/deng-tool-rejoin/contents/$2?ref=main" -o "$3" 2>/dev/null || continue
+        curl -fsSL -m 60 -H 'Accept: application/vnd.github.raw' "https://api.github.com/repos/dengjiangbin/deng-rejoin/contents/$2?ref=main" -o "$3" 2>/dev/null || continue
       else curl -fsSL -m 60 "$u" -o "$3" 2>/dev/null || continue; fi
       nv=$(sed -n "$4" "$3" | head -1)
       [ -n "$nv" ] && { [ -z "$5" ] || { [ "$nv" != "$5" ] && [ "$(printf '%s\n%s\n' "$5" "$nv" | sort -V | tail -1)" = "$nv" ]; }; } && return 0

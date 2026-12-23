@@ -4,8 +4,8 @@ set -u
 HOME_DIR="$HOME"
 CODE616="$HOME_DIR/code616.sh"
 AGENT="$HOME_DIR/deng-agent.sh"
-RAW_CODE616="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/code616.sh"
-RAW_AGENT="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/deng-agent.sh"
+RAW_CODE616="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/code616.sh"
+RAW_AGENT="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 
 say(){ printf '%s\n' "$*"; }
 getfile(){ curl -fsSL "$1" -o "$2" 2>/dev/null && [ -s "$2" ]; }

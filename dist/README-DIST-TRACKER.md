@@ -3,7 +3,7 @@
 Public users load **only** the obfuscated dist artifact from GitHub:
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/dist/tracker.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/dist/tracker.lua"))()
 ```
 
 Root `tracker.lua` is **not** part of the public repo. Raw development source lives in private/local storage only (see `.gitignore`).

@@ -6,7 +6,7 @@ set -e
 DOMAIN="dengrejoin.com"
 APPDIR="/opt/deng-rejoin"
 PORT=8080
-REPO="https://github.com/dengjiangbin/deng-tool-rejoin"
+REPO="https://github.com/dengjiangbin/deng-rejoin"
 
 echo "== 1/6 base packages =="
 sudo apt-get update -y

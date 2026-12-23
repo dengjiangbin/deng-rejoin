@@ -23,7 +23,7 @@ Yang dibutuhkan: cloud phone Android yang sudah root, [Termux dari F-Droid](http
 2. Jalankan perintah ini di Termux:
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/install-deng.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/install-deng.sh | bash
    ```
 
 3. Login dengan akun tadi, lalu pasang key dari Key Panel.

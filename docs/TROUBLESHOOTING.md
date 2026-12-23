@@ -92,5 +92,5 @@ deng-rejoin-update
 If Git is unavailable, use the raw installer fallback:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/install.sh -o install.sh && bash install.sh
+curl -fsSL https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/install.sh -o install.sh && bash install.sh
 ```

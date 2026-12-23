@@ -7,7 +7,7 @@ const {
 
 /** Canonical clean public repo (root tracker.lua only). */
 const CLEAN_PUBLIC_TRACKER_GITHUB_REPO = 'dengjiangbin/fish-it';
-const LEGACY_TRACKER_GITHUB_REPO = 'dengjiangbin/deng-tool-rejoin';
+const LEGACY_TRACKER_GITHUB_REPO = 'dengjiangbin/deng-rejoin';
 const DEPRECATED_DIST_GITHUB_REPO = 'dengjiangbin/deng-fishtracker-dist';
 
 /** Active public repo — fish-it is canonical public loader. */

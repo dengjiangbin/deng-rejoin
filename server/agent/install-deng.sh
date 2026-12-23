@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # One-time Termux setup so you can launch everything with:  start deng
 set -u
-RAW="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main"
+RAW="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 BIN="$PREFIX/bin"
 DENG="$HOME/.deng"

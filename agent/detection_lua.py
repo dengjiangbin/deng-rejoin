@@ -21,7 +21,7 @@ from __future__ import annotations
 # Served from the test/latest branch so operator updates are git-push only.
 # Fall back to the legacy global path if this URL is unavailable.
 DETECTOR_URL = (
-    "https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin"
+    "https://raw.githubusercontent.com/dengjiangbin/deng-rejoin"
     "/test/latest/assets/lua/detector.lua"
 )
 DETECTOR_URL_FALLBACK = "https://raw.githubusercontent.com/dengjiangbin/global/main/detector.lua"

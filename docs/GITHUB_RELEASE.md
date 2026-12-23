@@ -2,24 +2,24 @@
 
 ## Repository
 
-https://github.com/dengjiangbin/deng-tool-rejoin
+https://github.com/dengjiangbin/deng-rejoin
 
 ## Remote
 
 ```sh
-https://github.com/dengjiangbin/deng-tool-rejoin.git
+https://github.com/dengjiangbin/deng-rejoin.git
 ```
 
 ## Raw Installer
 
 ```sh
-https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/install.sh
+https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/install.sh
 ```
 
 ## Public Install Command
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/install.sh -o install.sh && bash install.sh
+curl -fsSL https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/install.sh -o install.sh && bash install.sh
 ```
 
 ## Release Checklist

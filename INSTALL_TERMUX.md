@@ -7,13 +7,13 @@ Install Termux from a current trusted source such as F-Droid or official GitHub 
 Open Termux and run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/install.sh -o install.sh && bash install.sh
+curl -fsSL https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/install.sh -o install.sh && bash install.sh
 ```
 
 Wget alternative:
 
 ```sh
-wget -O install.sh https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/install.sh && bash install.sh
+wget -O install.sh https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/install.sh && bash install.sh
 ```
 
 The installer installs Python, SQLite, curl, git, android-tools when available, and optional `tsu` when available.

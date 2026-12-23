@@ -95,11 +95,11 @@ describe('NEW_FISH_IT_ONLY tracker channel enforcement', () => {
     const res = await request(makeApp())
       .post('/api/fishit-tracker/update-backpack')
       .send(validPayload({
-        scriptSource: 'https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/dist/tracker.lua',
+        scriptSource: 'https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/dist/tracker.lua',
         trackerClientProof: {
           trackerBuild: MINIMUM_TRACKER_BUILD,
           trackerChannel: ALLOWED_TRACKER_CHANNEL,
-          scriptSource: 'https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/dist/tracker.lua',
+          scriptSource: 'https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/dist/tracker.lua',
         },
       }))
       .expect(403);

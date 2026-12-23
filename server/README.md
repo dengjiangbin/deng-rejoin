@@ -29,7 +29,7 @@ Discloud builds `better-sqlite3` natively; the DB file lives in `data/` inside t
 ## Link a phone
 On each cloud phone, one-time setup in Termux:
 
-    curl -fsSL https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main/install-deng.sh | bash
+    curl -fsSL https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/install-deng.sh | bash
 
 Then launch anytime with:
 

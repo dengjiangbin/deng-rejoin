@@ -129,4 +129,4 @@ Choose **4 — Start**.
 - [Public install guide](PUBLIC_INSTALL.md) (developers / advanced paths only in later sections)
 - [Public user guide](PUBLIC_USER_GUIDE.md)
 
-Repository: [https://github.com/dengjiangbin/deng-tool-rejoin](https://github.com/dengjiangbin/deng-tool-rejoin)
+Repository: [https://github.com/dengjiangbin/deng-rejoin](https://github.com/dengjiangbin/deng-rejoin)
