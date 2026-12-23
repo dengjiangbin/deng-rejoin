@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.23-4"
-AGENT_LABEL="v0.9.2"
+AGENT_VERSION="2026.12.23-5"
+AGENT_LABEL="v0.9.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2676,7 +2676,10 @@ main(){
   echo $$ > "$PIDFILE"; trap 'rm -f "$PIDFILE"' EXIT
   # No root yet (a fresh cloud phone, or the SU prompt was missed): keep waiting instead of quitting, so the phone
   # comes online by itself the moment root is allowed, and the menu says why it is waiting.
-  local nr=0; until need_root; do nr=$((nr+1)); why 'Root not active: allow Termux in Magisk/SU'; [ $nr = 1 ] || sleep 30; done
+  # The website is told too (every 5 min), so Key Panel shows what is missing. Root often starts only after a reboot.
+  local nr=0; until need_root; do nr=$((nr+1)); why 'Root belum aktif'
+    [ $((nr % 10)) = 1 ] && [ -s "$LAUNCH_AUTH" ] && curl -sS -m 10 -o /dev/null -X POST -H "Authorization: Bearer $(cat "$LAUNCH_AUTH")" -H 'Content-Type: application/json' --data-binary '{"why":"root"}' "$SERVER/api/device/waiting" 2>/dev/null
+    [ $nr = 1 ] || sleep 30; done
   need timeout coreutils; need md5sum coreutils; need mkfifo coreutils
   ensure_linked; rm -f "$BASE/.why"
   loop

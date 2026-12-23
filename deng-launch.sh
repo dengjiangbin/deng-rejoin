@@ -167,6 +167,7 @@ agent_why(){ local w=""
   printf '%s' "$w"; }
 web_line(){ local w; w=$(agent_why)
   if agent_pid >/dev/null && [ ! -s "$AGDIR/.why" ]; then printf '%s' "${G}online${Z} as $(agent_name)"
+  elif agent_pid >/dev/null && root_off; then printf '%s' "${Y}nyalakan Root, reboot, buka Termux lagi${Z}"
   elif agent_pid >/dev/null; then printf '%s' "${Y}waiting${Z} ${DIM}· $w${Z}"
   else printf '%s' "${RB}offline${Z}${w:+ ${DIM}· $w${Z}}"; fi; }
 logout(){
@@ -223,14 +224,14 @@ if [ "${1:-}" = --autostart-install ]; then autostart_install; exit 0; fi
 logout_ask(){ local a; tty_fix; printf 'Log out dari akun %s di cloud phone ini? [y/N]: ' "$USERNAME"; IFS= read -r a </dev/tty || return
   case "$a" in y|Y) logout; sleep 1; exit 0 ;; *) say 'Batal.'; sleep 1 ;; esac; }
 # ---- menu ----
+root_off(){ grep -qE '^Root (belum|not) a' "$AGDIR/.why" 2>/dev/null; }   # the agent says it still waits for root
 root_ok(){ su -c id 2>/dev/null </dev/null | grep 'uid=0' >/dev/null; }
 # The agent waits for root and looks again every 30 s. Root is on now: end that pause so the phone joins at once.
-root_wake(){ local p; grep -q '^Root not active' "$AGDIR/.why" 2>/dev/null || return 0
+root_wake(){ local p; root_off || return 0
   root_ok || return 1
   p=$(agent_pid) || { agent_start; return 0; }
   pkill -P "$p" -x sleep 2>/dev/null; return 0; }
-root_help(){ say ''; say 'Root belum aktif di cloud phone ini.'; say '1. Nyalakan Root di pengaturan aplikasi cloud phone.'
-  say '2. Buka Termux lagi. Kalau diminta izin Superuser, tekan Izinkan.'; say '3. Pilih Bind key lagi. Key kamu aman.'
+root_help(){ say ''; say 'Nyalakan Root, reboot, lalu buka Termux lagi.'
   printf 'Enter untuk lanjut...'; read -r _ </dev/tty; }
 bind_send(){ # key hwid -> CODE, BODY
   local out
