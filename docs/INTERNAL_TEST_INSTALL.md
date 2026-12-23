@@ -3,7 +3,7 @@
 This is **not** a public stable install. The moving **main-dev** build is served from a fixed HTTPS URL; download is still license-gated and only keys whose redeemed owner Discord ID appears in `LICENSE_OWNER_DISCORD_IDS` or `REJOIN_TESTER_DISCORD_IDS` may authorize the artifact.
 
 ```sh
-curl -fsSL https://rejoin.deng.my.id/install/test/latest -o install.sh && bash install.sh
+curl -fsSL https://dengrejoin.com/install/test/latest -o install.sh && bash install.sh
 ```
 
 Rebuild or refresh the tarball after code changes:

@@ -1,4 +1,4 @@
-# A new agent or Termux tool was pushed: tell rejoin.deng.my.id right away, so every user gets the
+# A new agent or Termux tool was pushed: tell dengrejoin.com right away, so every user gets the
 # Update ready notice and auto update at once (same as pressing Check update on the website).
 name: release-ping
 on:
@@ -12,6 +12,6 @@ jobs:
       - name: Ping the website
         run: |
           for i in 1 2 3; do
-            curl -fsS -m 30 -X POST https://rejoin.deng.my.id/api/release-ping -H 'Content-Type: application/json' -d "{\"sha\":\"${GITHUB_SHA}\"}" && exit 0
+            curl -fsS -m 30 -X POST https://dengrejoin.com/api/release-ping -H 'Content-Type: application/json' -d "{\"sha\":\"${GITHUB_SHA}\"}" && exit 0
             sleep 20
           done

@@ -5,8 +5,8 @@
 1. Download Termux  
 2. Configure Root & Termux (grant Termux superuser in Magisk / Kitsune / KernelSU / LSPosed / Root Permission when you use those; otherwise skip)  
 3. Prepare Termux (`pkg update` / `pkg upgrade`, optional `pkg install`)  
-4. Open **DENG Tool: Rejoin Panel** in Discord → **Select Version** → choose a **Stable** release → copy **Mobile Copy**, **or** run `curl -fsSL https://rejoin.deng.my.id/install/latest -o install.sh && bash install.sh` for the current public stable.
-5. Paste into Termux and run (downloads the protected bootstrap from `rejoin.deng.my.id`, then the licensed artifact).
+4. Open **DENG Tool: Rejoin Panel** in Discord → **Select Version** → choose a **Stable** release → copy **Mobile Copy**, **or** run `curl -fsSL https://dengrejoin.com/install/latest -o install.sh && bash install.sh` for the current public stable.
+5. Paste into Termux and run (downloads the protected bootstrap from `dengrejoin.com`, then the licensed artifact).
 6. Open DENG Tool: Rejoin (`deng-rejoin`)  
 7. Enter License Key (menu **1**)  
 8. First Time Setup (menu **2**)  
@@ -34,20 +34,20 @@ DENG never asks for Roblox password, cookies, `.ROBLOSECURITY`, session tokens, 
 4. Copy **Mobile Copy** (same text as Desktop Copy if you prefer).
 5. Paste into Termux and run the command once.
 
-The command from the panel (or `/install/latest`) downloads a **bootstrap** installer from `https://rejoin.deng.my.id`, verifies your license server-side, then fetches the exact release artifact — **not** a public GitHub raw URL.
+The command from the panel (or `/install/latest`) downloads a **bootstrap** installer from `https://dengrejoin.com`, verifies your license server-side, then fetches the exact release artifact — **not** a public GitHub raw URL.
 
 ## Manual public install (same payload as panel)
 
 Current public stable (moves when you publish a newer stable in `data/rejoin_versions.json`):
 
 ```sh
-curl -fsSL https://rejoin.deng.my.id/install/latest -o install.sh && bash install.sh
+curl -fsSL https://dengrejoin.com/install/latest -o install.sh && bash install.sh
 ```
 
 Pinned example (immutable for that version record):
 
 ```sh
-curl -fsSL https://rejoin.deng.my.id/install/v1.0.0 -o install.sh && bash install.sh
+curl -fsSL https://dengrejoin.com/install/latest -o install.sh && bash install.sh
 ```
 
 ### Developers / testing only
@@ -183,10 +183,10 @@ Download package
 | `LICENSE_DOWNLOAD_ROOT` | `/opt/deng/dist` | Artifact directory (legacy; also used when `REJOIN_ARTIFACT_ROOT` unset). |
 | `REJOIN_ARTIFACT_ROOT` | `/opt/deng/releases` | Preferred root for protected install `artifact_path` files. |
 | `REJOIN_INSTALL_SIGNING_SECRET` | `<random>` | HMAC secret for `/install/dev/main?…` signed URLs. |
-| `REJOIN_PUBLIC_INSTALL_URL` | `https://rejoin.deng.my.id` | Host embedded in bootstrap scripts (defaults to `LICENSE_API_PUBLIC_URL` or `https://rejoin.deng.my.id`). |
+| `REJOIN_PUBLIC_INSTALL_URL` | `https://dengrejoin.com` | Host embedded in bootstrap scripts (defaults to `LICENSE_API_PUBLIC_URL` or `https://dengrejoin.com`). |
 | `LICENSE_DOWNLOAD_TOKEN_TTL_SECONDS` | `300` | Download token lifetime (seconds) |
 
-### nginx — site root (`https://rejoin.deng.my.id/` → API)
+### nginx — site root (`https://dengrejoin.com/` → API)
 
 When the public hostname terminates TLS at nginx and maps **directly** to the license API (no `/rejoin-api` prefix), proxy at least `/api/`, `/install/`, and `/assets/`:
 
@@ -209,7 +209,7 @@ location = /assets/denghub_logo.png {
 }
 ```
 
-Use `LICENSE_API_PUBLIC_URL=https://rejoin.deng.my.id` and leave `LICENSE_API_PATH_PREFIX` empty.
+Use `LICENSE_API_PUBLIC_URL=https://dengrejoin.com` and leave `LICENSE_API_PATH_PREFIX` empty.
 
 ### nginx — prefix strip (recommended)
 

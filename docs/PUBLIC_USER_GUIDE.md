@@ -15,7 +15,7 @@ See **[NEW_USER_TERMUX_GUIDE.md](NEW_USER_TERMUX_GUIDE.md)** for the full short 
 1. **Download Termux**
 2. **Configure Root & Termux** — Magisk / Kitsune / KernelSU / LSPosed / Root Permission → **Superuser** → allow **Termux** (skip if not applicable or Termux not listed)
 3. **Prepare Termux** — `pkg update -y && pkg upgrade -y` (optional `pkg install` for curl, git, python, sqlite)
-4. **DENG Tool: Rejoin Panel** — **Select Version** → **Stable** → copy **Mobile Copy**, or run `curl -fsSL https://rejoin.deng.my.id/install/latest -o install.sh && bash install.sh` for the current public stable.
+4. **DENG Tool: Rejoin Panel** — **Select Version** → **Stable** → copy **Mobile Copy**, or run `curl -fsSL https://dengrejoin.com/install/latest -o install.sh && bash install.sh` for the current public stable.
 5. **Paste** the install command into Termux
 6. **Open DENG Tool: Rejoin** — `deng-rejoin`
 7. **Enter License Key** — menu **1**
@@ -120,7 +120,7 @@ The API key is masked (first four characters only) in all menus and logs. Missin
 
 The license key is **not** configured from the Setup / Config menu. Use **Enter / Update License Key** (main menu option **1**) anytime you need to paste or replace a key.
 
-Verification happens when you use that option and again when you **Start** (option **4**) or run `deng-rejoin-start` against the public server (`https://rejoin.deng.my.id`) for normal installs.
+Verification happens when you use that option and again when you **Start** (option **4**) or run `deng-rejoin-start` against the public server (`https://dengrejoin.com`) for normal installs.
 
 - `DENG_DEV=1` skips the license check (development mode).
 - If a valid key is stored, you see **License OK** (or plain **OK: License Verified** with `--no-color`).
