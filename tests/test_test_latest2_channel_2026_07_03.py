@@ -101,7 +101,7 @@ class TestLatest2ManifestTests(unittest.TestCase):
 class TestLatest2InstallerTests(unittest.TestCase):
     def test_installer_is_keyless_and_stamps_channel(self) -> None:
         script = render_direct_install_bootstrap(
-            base_url="https://rejoin.deng.my.id",
+            base_url="https://dengrejoin.com",
             package_sha256="a" * 64,
             version_label="test-latest2",
             channel="test-latest2",

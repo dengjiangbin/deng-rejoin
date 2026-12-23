@@ -197,7 +197,7 @@ class InstallerWrapperStartupTests(unittest.TestCase):
     def test_wrapper_reports_protected_crash_and_source_hint(self) -> None:
         from agent.bootstrap_installer import wrapper_body_sh
 
-        body = wrapper_body_sh("https://rejoin.deng.my.id")
+        body = wrapper_body_sh("https://dengrejoin.com")
         self.assertIn("deng-rejoin crashed during startup", body)
         self.assertIn("Protected runtime module import", body)
         self.assertIn("DENG_RUNTIME_MODE=source deng-rejoin", body)

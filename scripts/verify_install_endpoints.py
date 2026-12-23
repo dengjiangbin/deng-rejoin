@@ -14,7 +14,7 @@ MANIFEST = ROOT / "data" / "rejoin_versions.json"
 PROOF = ROOT / "data" / "rejoin_artifact_build_proof.json"
 
 BASES = (
-    "https://rejoin.deng.my.id",
+    "https://dengrejoin.com",
     "https://tool.deng.my.id",
 )
 

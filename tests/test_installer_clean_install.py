@@ -21,14 +21,14 @@ from agent.bootstrap_installer import render_direct_install_bootstrap
 
 def _script(sha: str = "a" * 64) -> str:
     return render_direct_install_bootstrap(
-        base_url="https://rejoin.deng.my.id",
+        base_url="https://dengrejoin.com",
         package_sha256=sha,
     )
 
 
 def _latest_script(sha: str = "a" * 64) -> str:
     return render_direct_install_bootstrap(
-        base_url="https://rejoin.deng.my.id",
+        base_url="https://dengrejoin.com",
         package_sha256=sha,
         version_label="v1.0.0",
         channel="stable",

@@ -269,7 +269,7 @@ class UploadProbeTests(unittest.TestCase):
             requests.append((url, body, kwargs))
             return 200, b'{"probe_id":"p-ok"}'
 
-        with patch.object(P, "_resolve_install_api", return_value="https://rejoin.deng.my.id"), \
+        with patch.object(P, "_resolve_install_api", return_value="https://dengrejoin.com"), \
              patch("agent.license_session.ensure_session_for_feature") as gate, \
              patch("agent.safe_http.post_raw", side_effect=fake_post_raw):
             ok, info = P.upload_probe({"probe_version": 1, "secret": "DENG-AAAA-BBBB-CCCC-DDDD"})
@@ -282,7 +282,7 @@ class UploadProbeTests(unittest.TestCase):
         def fake_urlopen(req, timeout=0):  # noqa: ANN001
             raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
 
-        with patch.object(P, "_resolve_install_api", return_value="https://rejoin.deng.my.id"), \
+        with patch.object(P, "_resolve_install_api", return_value="https://dengrejoin.com"), \
              patch("agent.license_session.ensure_session_for_feature") as gate, \
              patch("urllib.request.urlopen", side_effect=fake_urlopen):
             ok, info = P.upload_probe({"probe_version": 1})
@@ -293,7 +293,7 @@ class UploadProbeTests(unittest.TestCase):
         self.assertNotIn("pass license check", info.lower())
 
     def test_upload_works_when_license_gate_would_fail(self) -> None:
-        with patch.object(P, "_resolve_install_api", return_value="https://rejoin.deng.my.id"), \
+        with patch.object(P, "_resolve_install_api", return_value="https://dengrejoin.com"), \
              patch("agent.license_session.ensure_session_for_feature", side_effect=AssertionError("license gate called")), \
              patch("agent.safe_http.post_raw", return_value=(200, b'{"probe_id":"p-no-license"}')):
             ok, info = P.upload_probe({"probe_version": 1})
@@ -304,7 +304,7 @@ class UploadProbeTests(unittest.TestCase):
         def fake_urlopen(req, timeout=0):  # noqa: ANN001
             raise urllib.error.HTTPError(req.full_url, 500, "Server Error", {}, None)
 
-        with patch.object(P, "_resolve_install_api", return_value="https://rejoin.deng.my.id"), \
+        with patch.object(P, "_resolve_install_api", return_value="https://dengrejoin.com"), \
              patch("agent.license_session.ensure_session_for_feature") as gate, \
              patch("urllib.request.urlopen", side_effect=fake_urlopen):
             ok, info = P.upload_probe({"probe_version": 1})

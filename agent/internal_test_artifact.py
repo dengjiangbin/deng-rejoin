@@ -81,7 +81,7 @@ class _L(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 def _o(fullname):
     return str(Path(__file__).resolve().parent.parent / (fullname.replace(".","/")+".py"))
 def _repair_cmd(root):
-    base="https://rejoin.deng.my.id"; endpoint=""
+    base="https://dengrejoin.com"; endpoint=""
     try:
         raw=(root/".installed-build.json").read_text(encoding="utf-8", errors="replace")
         meta=json.loads(raw)

@@ -259,7 +259,7 @@ def build_full_install_command(owner: str, repo: str, install_ref: str) -> str:
 
 
 def build_public_install_curl_command(info: RejoinVersionInfo) -> str:
-    """Public tutorial / panel curl — ``https://rejoin.deng.my.id/install/...``."""
+    """Public tutorial / panel curl — ``https://dengrejoin.com/install/...``."""
     from agent.install_registry import public_install_base_url
 
     base = public_install_base_url().rstrip("/")

@@ -39,12 +39,12 @@ WEBHOOK_USERNAME = "DENG Tool Rejoin"
 WEBHOOK_AVATAR_URL_CANDIDATES = (
     "https://aio.deng.my.id/public/img/deng-logo.png",
     "https://tool.deng.my.id/public/img/deng-logo.png",
-    "https://rejoin.deng.my.id/public/img/deng-logo.png",
+    "https://dengrejoin.com/public/img/deng-logo.png",
 )
 EMBED_URL_CANDIDATES = (
     "https://aio.deng.my.id",
     "https://tool.deng.my.id",
-    "https://rejoin.deng.my.id",
+    "https://dengrejoin.com",
 )
 WEBHOOK_AVATAR_URL = WEBHOOK_AVATAR_URL_CANDIDATES[0]
 EMBED_TITLE = "📊 DENG Tool: Rejoin Status Monitor"
@@ -53,7 +53,7 @@ EMBED_FOOTER_TEXT = "DENG Tool: Rejoin"
 
 
 def webhook_avatar_url() -> str:
-    """Primary avatar URL — prefer rejoin.deng.my.id when aio is unavailable."""
+    """Primary avatar URL — prefer dengrejoin.com when aio is unavailable."""
     return WEBHOOK_AVATAR_URL_CANDIDATES[0]
 
 

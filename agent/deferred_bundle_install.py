@@ -24,7 +24,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 # Official production API host (no localhost; used when env and file are absent).
-DEFAULT_PUBLIC_INSTALL_API = "https://rejoin.deng.my.id"
+DEFAULT_PUBLIC_INSTALL_API = "https://dengrejoin.com"
 
 # Installer User-Agent — identifies the DENG Rejoin installer to the server.
 # Cloudflare Browser Integrity Check blocks the default Python-urllib UA with
@@ -157,7 +157,7 @@ def describe_install_authorize_failure(
             "verification could run.\n"
             "This is NOT a license key issue — the network/security layer rejected the "
             f"request before it reached the server [HTTP {status} — error code 1010].\n"
-            "Contact support at https://rejoin.deng.my.id if this persists."
+            "Contact support at https://dengrejoin.com if this persists."
         )
 
     msg = str(body.get("message") or "").strip()

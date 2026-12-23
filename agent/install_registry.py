@@ -20,7 +20,7 @@ def public_install_base_url() -> str:
         raw = (os.environ.get(key) or "").strip().rstrip("/")
         if raw:
             return raw
-    return "https://rejoin.deng.my.id"
+    return "https://dengrejoin.com"
 
 
 def load_registry_rows() -> list[dict[str, Any]]:

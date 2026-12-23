@@ -647,7 +647,7 @@ class InstallBootstrapSanityTests(unittest.TestCase):
         if not bash_exe:
             self.skipTest("bash not on PATH")
         script = render_public_bootstrap(
-            base_url="https://rejoin.deng.my.id",
+            base_url="https://dengrejoin.com",
             requested="latest",
         )
         with tempfile.NamedTemporaryFile(mode="wb", suffix=".sh", delete=False) as tmp:
@@ -683,7 +683,7 @@ class InstallBootstrapSanityTests(unittest.TestCase):
         from agent.bootstrap_installer import render_direct_install_bootstrap
 
         s = render_direct_install_bootstrap(
-            base_url="https://rejoin.deng.my.id",
+            base_url="https://dengrejoin.com",
             package_sha256="a" * 64,
         )
         self.assertIn('BIN="${PREFIX}/bin"', s)
@@ -693,7 +693,7 @@ class InstallBootstrapSanityTests(unittest.TestCase):
         self.assertIn("hash -r", s)
         self.assertIn("Failed to create deng-rejoin wrapper.", s)
         self.assertIn('.install_api', s)
-        self.assertIn("rejoin.deng.my.id", s)
+        self.assertIn("dengrejoin.com", s)
         self.assertNotIn("100%", s)
         self.assertNotIn("[################", s)
         self.assertIn("install/test/package-token", s)
@@ -710,7 +710,7 @@ class InstallBootstrapSanityTests(unittest.TestCase):
         self.assertNotIn("Your launcher is outdated", s)
         # Wrapper must use DENG_REJOIN_HOME env with fallback
         self.assertIn(
-            'export DENG_REJOIN_INSTALL_API="${DENG_REJOIN_INSTALL_API:-https://rejoin.deng.my.id}"',
+            'export DENG_REJOIN_INSTALL_API="${DENG_REJOIN_INSTALL_API:-https://dengrejoin.com}"',
             s,
         )
 
@@ -780,7 +780,7 @@ class InstallTermuxSimulationTests(unittest.TestCase):
             os.chmod(curl_sh, 0o755)
 
             script = render_public_bootstrap(
-                base_url="https://rejoin.deng.my.id",
+                base_url="https://dengrejoin.com",
                 requested="latest",
             )
             install_sh = Path(td) / "install.sh"
@@ -1066,7 +1066,7 @@ class PanelCopyUsesProtectedUrlTests(unittest.TestCase):
         try:
             with patch.dict(os.environ, {"REJOIN_VERSIONS_MANIFEST": str(manifest)}, clear=False):
                 cmd = rv.build_public_install_curl_command(info)
-            self.assertIn("rejoin.deng.my.id/install/v1.0.0", cmd)
+            self.assertIn("dengrejoin.com/install/v1.0.0", cmd)
             self.assertNotIn("/install/latest", cmd)
             self.assertNotIn("/install/test/latest", cmd)
             self.assertNotIn("raw.githubusercontent.com", cmd)
@@ -1088,7 +1088,7 @@ class PanelCopyUsesProtectedUrlTests(unittest.TestCase):
         try:
             with patch.dict(os.environ, {"REJOIN_VERSIONS_MANIFEST": str(manifest)}, clear=False):
                 cmd = rv.build_public_install_curl_command(info)
-            self.assertIn("rejoin.deng.my.id/install/test/latest", cmd)
+            self.assertIn("dengrejoin.com/install/test/latest", cmd)
             self.assertNotIn("install/dev/main", cmd)
             self.assertNotIn("sig=", cmd)
         finally:

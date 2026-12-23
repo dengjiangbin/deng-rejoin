@@ -800,7 +800,7 @@ class TestVersionPickSelectCallback(unittest.IsolatedAsyncioTestCase):
         # No metadata in the reply
         for forbidden in ("Selected version", "Channel:", "Visibility:", "Internal testing", "After install:"):
             self.assertNotIn(forbidden, content, msg=f"Forbidden text found: {forbidden!r}")
-        cmd = "curl -fsSL https://rejoin.deng.my.id/install/v1.0.0 -o install.sh && bash install.sh"
+        cmd = "curl -fsSL https://dengrejoin.com/install/v1.0.0 -o install.sh && bash install.sh"
         mobile = content.split("Mobile Copy:\n", 1)[1]
         self.assertEqual(mobile, f"`{cmd}`")
         self.assertNotIn("```", mobile)

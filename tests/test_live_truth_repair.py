@@ -107,7 +107,7 @@ class LicensePromptTextTests(unittest.TestCase):
 class InstallerUiTests(unittest.TestCase):
     def test_direct_installer_success_ui_is_clean_without_progress_bar(self) -> None:
         script = render_direct_install_bootstrap(
-            base_url="https://rejoin.deng.my.id",
+            base_url="https://dengrejoin.com",
             package_sha256="a" * 64,
             banner_lines=("Version: main-dev",),
         )
@@ -128,7 +128,7 @@ class InstallerUiTests(unittest.TestCase):
 
     def test_direct_installer_failure_does_not_say_complete_before_verification(self) -> None:
         script = render_direct_install_bootstrap(
-            base_url="https://rejoin.deng.my.id",
+            base_url="https://dengrejoin.com",
             package_sha256="a" * 64,
         )
         self.assertLess(script.index('"$BIN/deng-rejoin" version'), script.index("Install complete."))

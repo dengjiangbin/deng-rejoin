@@ -1,7 +1,7 @@
 # DENG Rejoin — fleet control
 
 Web control panel for your rejoin phones, with a Termux agent on each cloud phone.
-szSolve-style theme, pebletz-style concept. Domain: **rejoin.deng.my.id**.
+szSolve-style theme, pebletz-style concept. Domain: **dengrejoin.com**.
 
 ## Pieces
 - `server.js` + `db.js` + `auth.js` + `mailer.js` — Node/Express backend (SQLite).
@@ -13,10 +13,10 @@ szSolve-style theme, pebletz-style concept. Domain: **rejoin.deng.my.id**.
 2. In Discloud, upload the app. `discloud.config` is included (TYPE=site, MAIN=server.js, RAM=512).
 3. Set environment variables in Discloud (App → Settings → Variables):
    - `JWT_SECRET` — a long random string (required; keeps logins valid across restarts).
-   - `PUBLIC_URL` — `https://rejoin.deng.my.id` (used in password-reset links).
+   - `PUBLIC_URL` — `https://dengrejoin.com` (used in password-reset links).
    - Email (optional, for password resets): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`.
      Without SMTP, reset links are written to the app logs instead of emailed.
-4. Point `rejoin.deng.my.id` at the Discloud app (custom domain), or use the Discloud URL.
+4. Point `dengrejoin.com` at the Discloud app (custom domain), or use the Discloud URL.
 
 Discloud builds `better-sqlite3` natively; the DB file lives in `data/` inside the app.
 

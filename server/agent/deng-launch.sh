@@ -15,7 +15,7 @@ menu(){
     clear 2>/dev/null || true
     say '========================'
     say '        D E N G'
-    say '     rejoin.deng.my.id'
+    say '     dengrejoin.com'
     say '========================'
     say '[1] Rejoin Tool (local menu)'
     say '[2] Website Agent (link to site)'

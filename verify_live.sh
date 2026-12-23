@@ -1,5 +1,5 @@
 #!/bin/sh
-curl -fsSL https://rejoin.deng.my.id/install/test/latest -o /tmp/rv3.sh 2>&1
+curl -fsSL https://dengrejoin.com/install/test/latest -o /tmp/rv3.sh 2>&1
 sh -n /tmp/rv3.sh && echo "sh-n: PASS"
 bash -n /tmp/rv3.sh && echo "bash-n: PASS"
 DC=$(grep -c "doctor install" /tmp/rv3.sh 2>/dev/null)

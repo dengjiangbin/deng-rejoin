@@ -558,7 +558,7 @@ class T8_InstallerScript(unittest.TestCase):
         import urllib.request
         try:
             req = urllib.request.Request(
-                "https://rejoin.deng.my.id/install/test/latest",
+                "https://dengrejoin.com/install/test/latest",
                 headers={"User-Agent": "deng-rejoin-installer-test/1.0"},
             )
             r = urllib.request.urlopen(req, timeout=15)
@@ -573,7 +573,7 @@ class T8_InstallerScript(unittest.TestCase):
         import re, urllib.request
         try:
             req = urllib.request.Request(
-                "https://rejoin.deng.my.id/install/test/latest",
+                "https://dengrejoin.com/install/test/latest",
                 headers={"User-Agent": "deng-rejoin-installer-test/1.0"},
             )
             body = urllib.request.urlopen(req, timeout=15).read().decode()
@@ -592,7 +592,7 @@ class T9_ArtifactDownload(unittest.TestCase):
         import json, urllib.request
         try:
             req = urllib.request.Request(
-                "https://rejoin.deng.my.id/install/test/package-token?t=unittest",
+                "https://dengrejoin.com/install/test/package-token?t=unittest",
                 headers={"User-Agent": "deng-rejoin-installer/2.0"},
             )
             tok = json.loads(urllib.request.urlopen(req, timeout=15).read())
@@ -610,7 +610,7 @@ class T9_ArtifactDownload(unittest.TestCase):
         import io, json, tarfile, urllib.request
         try:
             req = urllib.request.Request(
-                "https://rejoin.deng.my.id/install/test/package-token?t=unittest2",
+                "https://dengrejoin.com/install/test/package-token?t=unittest2",
                 headers={"User-Agent": "deng-rejoin-installer/2.0"},
             )
             tok = json.loads(urllib.request.urlopen(req, timeout=15).read())
@@ -651,7 +651,7 @@ class T10_StableLatestUnmodified(unittest.TestCase):
         try:
             def _sha(path: str) -> str:
                 req = urllib.request.Request(
-                    f"https://rejoin.deng.my.id{path}",
+                    f"https://dengrejoin.com{path}",
                     headers={"User-Agent": "deng-rejoin-installer-test/1.0"},
                 )
                 body = urllib.request.urlopen(req, timeout=15).read().decode()

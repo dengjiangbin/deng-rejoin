@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# DENG Rejoin — phone agent. Links this cloud phone to your rejoin.deng.my.id account,
+# DENG Rejoin — phone agent. Links this cloud phone to your dengrejoin.com account,
 # reports clone status, and runs commands from the website (start / rejoin / scripts /
 # target / Delta key). Saved login persists; you only re-enter it if the account
 # password changes. Needs: root (su), curl, jq.
@@ -8,7 +8,7 @@ set -u
 BASE="$HOME/.deng-rejoin"
 CONF="$BASE/agent.conf"
 mkdir -p "$BASE"; chmod 700 "$BASE"
-DEFAULT_SERVER="https://rejoin.deng.my.id"
+DEFAULT_SERVER="https://dengrejoin.com"
 POLL=5
 
 SERVER=""; DEVICE_TOKEN=""; DEVICE_ID=""; NAME=""

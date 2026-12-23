@@ -3,11 +3,11 @@
 Real user errors that motivated this test file:
 
   2026-05-18 (first regression):
-    $ curl -fsSL https://rejoin.deng.my.id/install/latest | sh
+    $ curl -fsSL https://dengrejoin.com/install/latest | sh
     /data/data/com.termux/files/usr/bin/sh: 2: set: Illegal option -o pipefail
 
   2026-05-18 (second regression, after a clever-but-broken re-exec attempt):
-    $ curl -fsSL https://rejoin.deng.my.id/install/latest | sh
+    $ curl -fsSL https://dengrejoin.com/install/latest | sh
     /data/data/com.termux/files/usr/bin/sh: /data/data/com.termux/files/usr/bin/sh: cannot execute binary file
 
 Termux's ``/data/data/com.termux/files/usr/bin/sh`` is **dash**.  When

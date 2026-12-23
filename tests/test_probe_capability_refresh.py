@@ -40,7 +40,7 @@ class TestProbeCapabilityRefresh(unittest.TestCase):
             "license": {
                 "key": "DENG-AAAA-BBBB-CCCC-DDDD",
                 "install_id": "a" * 32,
-                "server_url": "https://rejoin.deng.my.id",
+                "server_url": "https://dengrejoin.com",
                 "device_label": "",
             },
         }
@@ -73,7 +73,7 @@ class TestProbeCapabilityRefresh(unittest.TestCase):
             "license": {
                 "key": "DENG-AAAA-BBBB-CCCC-DDDD",
                 "install_id": "a" * 32,
-                "server_url": "https://rejoin.deng.my.id",
+                "server_url": "https://dengrejoin.com",
                 "device_label": "",
             },
         }
@@ -99,7 +99,7 @@ class TestProbeCapabilityRefresh(unittest.TestCase):
             "license": {
                 "key": "DENG-AAAA-BBBB-CCCC-DDDD",
                 "install_id": "a" * 32,
-                "server_url": "https://rejoin.deng.my.id",
+                "server_url": "https://dengrejoin.com",
                 "device_label": "",
             },
         }
@@ -120,7 +120,7 @@ class TestProbeCapabilityRefresh(unittest.TestCase):
             "license": {
                 "key": "DENG-AAAA-BBBB-CCCC-DDDD",
                 "install_id": "a" * 32,
-                "server_url": "https://rejoin.deng.my.id",
+                "server_url": "https://dengrejoin.com",
                 "device_label": "",
             },
         }

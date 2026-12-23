@@ -282,7 +282,7 @@ class VerifyRuntimeBundleIntegrityTests(unittest.TestCase):
         from agent.bootstrap_installer import render_direct_install_bootstrap
 
         script = render_direct_install_bootstrap(
-            base_url="https://rejoin.deng.my.id",
+            base_url="https://dengrejoin.com",
             package_sha256="a" * 64,
         )
         self.assertIn("install_verify_standalone.py", script)

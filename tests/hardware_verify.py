@@ -129,7 +129,7 @@ def test_network_isolation_timeout() -> VectorResult:
     combined = output or ""
     if elapsed >= 16.0:
         return VectorResult(name, False, f"exceeded 16.00s cap ({elapsed:.2f}s)")
-    if "rejoin.deng.my.id" in combined.lower():
+    if "dengrejoin.com" in combined.lower():
         return VectorResult(
             name,
             False,

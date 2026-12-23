@@ -22,7 +22,7 @@ def main() -> int:
     p.add_argument("--reuse", action="store_true", help="Allow token reuse (test only)")
     p.add_argument(
         "--base-url",
-        default="https://rejoin.deng.my.id",
+        default="https://dengrejoin.com",
         help="Public base URL shown in the bypass link",
     )
     args = p.parse_args()

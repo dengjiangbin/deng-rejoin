@@ -38,7 +38,7 @@ from agent.supervisor import (
 
 def _script(sha: str = "a" * 64) -> str:
     return render_direct_install_bootstrap(
-        base_url="https://rejoin.deng.my.id",
+        base_url="https://dengrejoin.com",
         package_sha256=sha,
     )
 

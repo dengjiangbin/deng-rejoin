@@ -3,7 +3,7 @@
 # Paste into your VPS shell (Termius). Re-run anytime to update to the latest code.
 # Puts the app under pm2 (auto-restart, boot-start) behind Caddy (automatic HTTPS).
 set -e
-DOMAIN="rejoin.deng.my.id"
+DOMAIN="dengrejoin.com"
 APPDIR="/opt/deng-rejoin"
 PORT=8080
 REPO="https://github.com/dengjiangbin/deng-tool-rejoin"

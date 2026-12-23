@@ -541,7 +541,7 @@ def _escape_double(s: str) -> str:
 # We previously attempted a "re-exec into bash" preamble.  It failed on the
 # real device:
 #
-#     $ curl -fsSL https://rejoin.deng.my.id/install/latest | sh
+#     $ curl -fsSL https://dengrejoin.com/install/latest | sh
 #     /data/data/com.termux/files/usr/bin/sh: /data/data/com.termux/files/usr/bin/sh: cannot execute binary file
 #
 # Root cause: when ``curl ... | sh`` runs on Termux, dash's ``$0`` is the

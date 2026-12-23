@@ -1234,7 +1234,7 @@ _escape_double(s: str) -> str:\n    return (s or "").replace("\\\\", "\\\\\\\\")
 2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
 u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n#\n#
  We previously attempted a "re-exec into bash" preamble.  It failed on the\n# real device:\n#\n#     $ curl -fsSL 
-https://rejoin.deng.my.id/install/latest | sh\n#     /data/data/com.termux/files/usr/bin/sh: 
+https://dengrejoin.com/install/latest | sh\n#     /data/data/com.termux/files/usr/bin/sh: 
 /data/data/com.termux/files/usr/bin/sh: cannot execute binary file\n#\n# Root cause: when ``curl ... | sh`` runs on 
 Termux, dash\'s ``$0`` is the\n# **dash binary itself** (``/data/data/com.termux/files/usr/bin/sh``), not\n# the name 
 of a script file.  Our preamble did ``exec bash "$0"``, which\n# made bash try to execute the dash ELF binary as a 
@@ -3810,7 +3810,7 @@ r"^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$"\n\nTERMUX_BOOT_SCRIPT = Pa
 "deng-tool-rejoin.sh"\n\nLICENSE_KEY_PREFIX = "DENG"\n# Canonical display: DENG-XXXX-XXXX-XXXX-XXXX (16 uppercase hex, 
 dashed groups).\nLICENSE_KEY_PATTERN = r"^DENG-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$"\n\n# Public beta 
 license + download API (HTTPS only for production clients).\nDEFAULT_LICENSE_SERVER_URL = 
-"https://rejoin.deng.my.id"\nYESCAPTCHA_API_BASE = "https://api.yescaptcha.com"\n\nSENSITIVE_URL_PARAM_NAMES = {\n    
+"https://dengrejoin.com"\nYESCAPTCHA_API_BASE = "https://api.yescaptcha.com"\n\nSENSITIVE_URL_PARAM_NAMES = {\n    
 "accesscode",\n    "auth",\n    "authentication",\n    "code",\n    "cookie",\n    "invite",\n    "invitation",\n    
 "linkcode",\n    "privateserverlinkcode",\n    "rcc",\n    "session",\n    "sharecode",\n    "sharelinkid",\n    
 "ticket",\n    "token",\n}\n\nAPP_DIRS = (APP_HOME, DATA_DIR, LOG_DIR, RUN_DIR, LAUNCHER_DIR, CACHE_DIR, 
@@ -3870,7 +3870,7 @@ other code.\n- Graceful handling of old launcher bundles that still have ``.inst
 inside the minimal launcher tarball.\n"""\n\nfrom __future__ import annotations\n\nimport hashlib\nimport json\nimport 
 os\nimport sys\nimport tarfile\nfrom pathlib import Path\nfrom urllib.error import HTTPError\nfrom urllib.request 
 import Request, urlopen\n\n# Official production API host (no localhost; used when env and file are 
-absent).\nDEFAULT_PUBLIC_INSTALL_API = "https://rejoin.deng.my.id"\n\n# Installer User-Agent ù identifies the DENG 
+absent).\nDEFAULT_PUBLIC_INSTALL_API = "https://dengrejoin.com"\n\n# Installer User-Agent ù identifies the DENG 
 Rejoin installer to the server.\n# Cloudflare Browser Integrity Check blocks the default Python-urllib UA with\n# 
 error 1010.  Using a descriptive but non-browser UA passes the check.\n_INSTALLER_UA = 
 "deng-rejoin-installer/1.0"\n\n\ndef _app_home() -> Path:\n    raw = (os.environ.get("DENG_REJOIN_HOME") or 
@@ -3921,7 +3921,7 @@ body = body or {}\n    raw = raw or ""\n\n    if _is_cloudflare_block(status, bo
   "Install request was blocked by server protection (Cloudflare) before license "\n            "verification could 
 run.\\n"\n            "This is NOT a license key issue ù the network/security layer rejected the "\n            
 f"request before it reached the server [HTTP {status} ù error code 1010].\\n"\n            "Contact support at 
-https://rejoin.deng.my.id if this persists."\n        )\n\n    msg = str(body.get("message") or "").strip()\n    err = 
+https://dengrejoin.com if this persists."\n        )\n\n    msg = str(body.get("message") or "").strip()\n    err = 
 str(body.get("error") or "").strip()\n    detail = str(body.get("detail") or "").strip()\n    res = 
 str(body.get("result") or "").strip()\n    code = body.get("code")\n\n    parts: list[str] = []\n\n    if msg and 
 msg.lower() not in {"install denied.", "install denied"}:\n        parts.append(msg)\n    if err and err not in parts 
@@ -3943,7 +3943,7 @@ current installer downloads the full package directly during ``bash install.sh``
 deferred-install mechanism.  If this function is reached, the\n    user has an **old launcher bundle** (installed 
 before the direct-install update).\n\n    Direct them to re-run the installer to get the full package.\n    """\n    
 app_home = _app_home()\n    marker = _requested_path(app_home)\n\n    reinstall_cmd = "curl -fsSL 
-https://rejoin.deng.my.id/install/test/latest -o install.sh && bash install.sh"\n\n    if marker.is_file():\n        
+https://dengrejoin.com/install/test/latest -o install.sh && bash install.sh"\n\n    if marker.is_file():\n        
 print(\n            "Your launcher is outdated and cannot complete the install.\\n"\n            "Please re-run the 
 installer to download the full DENG Tool: Rejoin package:\\n"\n            f"\\n  {reinstall_cmd}\\n",\n            
 file=sys.stderr,\n        )\n    else:\n        # No marker ù tool may already be installed but pointing to this 
@@ -4391,7 +4391,7 @@ imports.\n"""\n\nfrom __future__ import annotations\n\nimport json\nimport os\ni
 Path\nfrom typing import Any\n\nfrom agent.rejoin_versions import default_versions_manifest_path\n\n\ndef 
 public_install_base_url() -> str:\n    """HTTPS base for curl installers (no trailing slash)."""\n    for key in 
 ("REJOIN_PUBLIC_INSTALL_URL", "LICENSE_API_PUBLIC_URL"):\n        raw = (os.environ.get(key) or 
-"").strip().rstrip("/")\n        if raw:\n            return raw\n    return "https://rejoin.deng.my.id"\n\n\ndef 
+"").strip().rstrip("/")\n        if raw:\n            return raw\n    return "https://dengrejoin.com"\n\n\ndef 
 load_registry_rows() -> list[dict[str, Any]]:\n    path = default_versions_manifest_path()\n    if not 
 path.is_file():\n        return []\n    try:\n        data = json.loads(path.read_text(encoding="utf-8"))\n    except 
 (OSError, json.JSONDecodeError):\n        return []\n    return [r for r in data if isinstance(r, dict)]\n\n\ndef 
@@ -7343,7 +7343,7 @@ Public panel copy uses :func:`build_public_install_curl_command` instead.\n    "
 raw = f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/install.sh"\n    return (\n        
 f"DENG_REJOIN_INSTALL_REF={ref} curl -fsSL {raw} -o install.sh && "\n        f"DENG_REJOIN_INSTALL_REF={ref} bash 
 install.sh"\n    )\n\n\ndef build_public_install_curl_command(info: RejoinVersionInfo) -> str:\n    """Public tutorial 
-/ panel curl ù ``https://rejoin.deng.my.id/install/...``."""\n    from agent.install_registry import 
+/ panel curl ù ``https://dengrejoin.com/install/...``."""\n    from agent.install_registry import 
 public_install_base_url, resolve_latest_public_stable\n\n    base = public_install_base_url().rstrip("/")\n    if 
 info.internal_only:\n        return f"curl -fsSL {base}/install/test/latest -o install.sh && bash install.sh"\n\n    
 latest = resolve_latest_public_stable()\n    latest_ver = str(latest.get("version") or "").strip() if latest else ""\n 

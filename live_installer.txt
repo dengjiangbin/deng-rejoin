@@ -5,7 +5,7 @@ echo "Version: main-dev"
 command -v curl >/dev/null 2>&1 || { echo "Install curl first: pkg install -y curl" >&2; exit 1; }
 command -v tar >/dev/null 2>&1 || { echo "Install tar first: pkg install -y tar" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "Install python first: pkg install -y python" >&2; exit 1; }
-export DENG_REJOIN_INSTALL_API="https://rejoin.deng.my.id"
+export DENG_REJOIN_INSTALL_API="https://dengrejoin.com"
 APP_HOME="${DENG_REJOIN_HOME:-$HOME/.deng-tool/rejoin}"
 mkdir -p "$APP_HOME"
 CACHE_BUSTER="$(date +%s)-$$"
@@ -102,7 +102,7 @@ rm -f "$BIN/deng-rejoin" 2>/dev/null || true
 cat > "$BIN/deng-rejoin" << 'DENG_REJOIN_WRAPPER'
 #!/usr/bin/env sh
 export DENG_REJOIN_HOME="${DENG_REJOIN_HOME:-$HOME/.deng-tool/rejoin}"
-export DENG_REJOIN_INSTALL_API="${DENG_REJOIN_INSTALL_API:-https://rejoin.deng.my.id}"
+export DENG_REJOIN_INSTALL_API="${DENG_REJOIN_INSTALL_API:-https://dengrejoin.com}"
 if ! command -v python3 >/dev/null 2>&1; then
   echo "deng-rejoin: python3 not found. Install: pkg install python" >&2
   exit 127

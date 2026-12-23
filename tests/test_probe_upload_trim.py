@@ -161,7 +161,7 @@ class UploadPayloadIsolationTest(unittest.TestCase):
             captured["payload"] = payload
             return payload, {"gzip_bytes": len(payload), "dropped": []}
 
-        with mock.patch.object(_p, "_resolve_install_api", return_value="https://rejoin.deng.my.id"), \
+        with mock.patch.object(_p, "_resolve_install_api", return_value="https://dengrejoin.com"), \
              mock.patch.object(_p, "prepare_probe_upload_payload", side_effect=fake_prepare), \
              mock.patch("agent.safe_http.post_raw", return_value=(200, b'{"probe_id":"p-ok"}')) as post_raw:
             ok, info = _p.upload_probe({"probe_version": 1})

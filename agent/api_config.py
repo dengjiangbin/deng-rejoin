@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 
 # Installer/bootstrap only — never used for runtime when allow_default=False.
-_DEFAULT_PUBLIC_API = "https://rejoin.deng.my.id"
+_DEFAULT_PUBLIC_API = "https://dengrejoin.com"
 
 _ENV_DENG_API_URL = "DENG_API_URL"
 _ENV_DENG_REJOIN_INSTALL_API = "DENG_REJOIN_INSTALL_API"

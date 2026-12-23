@@ -48,7 +48,7 @@ class ResolveInstallApiTests(unittest.TestCase):
 
     def test_file_used_when_env_missing(self) -> None:
         (self._app / ".install_api").write_text(
-            "https://rejoin.deng.my.id\n", encoding="utf-8"
+            "https://dengrejoin.com\n", encoding="utf-8"
         )
         old = os.environ.pop("DENG_REJOIN_INSTALL_API", None)
         try:
@@ -56,7 +56,7 @@ class ResolveInstallApiTests(unittest.TestCase):
         finally:
             if old is not None:
                 os.environ["DENG_REJOIN_INSTALL_API"] = old
-        self.assertEqual(u, "https://rejoin.deng.my.id")
+        self.assertEqual(u, "https://dengrejoin.com")
 
     def test_default_public_url(self) -> None:
         old = os.environ.pop("DENG_REJOIN_INSTALL_API", None)
@@ -105,7 +105,7 @@ class DescribeInstallAuthorizeFailureTests(unittest.TestCase):
     def test_cloudflare_1010_returns_friendly_message(self) -> None:
         # Simulate a Cloudflare 1010 HTML block response (no valid JSON body)
         cf_html = (
-            "<!DOCTYPE html><html><head><title>Access denied | rejoin.deng.my.id</title></head>"
+            "<!DOCTYPE html><html><head><title>Access denied | dengrejoin.com</title></head>"
             "<body><div>error code: 1010</div><div>Cloudflare</div></body></html>"
         )
         s = describe_install_authorize_failure(403, {}, cf_html)
@@ -282,7 +282,7 @@ class DirectInstallBootstrapTests(unittest.TestCase):
         from agent.bootstrap_installer import render_direct_install_bootstrap
 
         return render_direct_install_bootstrap(
-            base_url="https://rejoin.deng.my.id",
+            base_url="https://dengrejoin.com",
             package_sha256="a" * 64,
         )
 
@@ -333,7 +333,7 @@ class DirectInstallBootstrapTests(unittest.TestCase):
         from agent.bootstrap_installer import render_direct_install_bootstrap
 
         script = render_direct_install_bootstrap(
-            base_url="https://rejoin.deng.my.id",
+            base_url="https://dengrejoin.com",
             package_sha256="b" * 64,
             version_label="v1.0.0",
             channel="stable",

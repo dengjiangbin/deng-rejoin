@@ -19,7 +19,7 @@ Endpoints
   GET  /assets/denghub_logo.png
        Public static branding image (no auth). Used as Discord embed thumbnail
        when ``LICENSE_API_PUBLIC_URL`` is set (e.g.
-       https://rejoin.deng.my.id/assets/denghub_logo.png).
+       https://dengrejoin.com/assets/denghub_logo.png).
 
   GET  /install/latest
   GET  /install/<version>   e.g. /install/v1.0.0

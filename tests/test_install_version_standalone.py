@@ -23,7 +23,7 @@ from agent.bootstrap_installer import render_direct_install_bootstrap
 class InstallerScriptGuards(unittest.TestCase):
     def _script(self) -> str:
         return render_direct_install_bootstrap(
-            base_url="https://rejoin.deng.my.id",
+            base_url="https://dengrejoin.com",
             package_sha256="a" * 64,
             version_label="v1.3.0",
             channel="stable",
@@ -139,7 +139,7 @@ class VersionStandaloneTests(unittest.TestCase):
             )
             wrapper = root / "deng-rejoin"
             wrapper.write_text(
-                wrapper_body_sh("https://rejoin.deng.my.id"),
+                wrapper_body_sh("https://dengrejoin.com"),
                 encoding="utf-8",
             )
             proc = subprocess.run(

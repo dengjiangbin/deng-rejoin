@@ -25,9 +25,9 @@ from agent.lime_delta_key_bypass import (  # noqa: E402
 
 class ParseBypassTokenTests(unittest.TestCase):
     def test_link(self) -> None:
-        link = "https://rejoin.deng.my.id/bypass?token=abc123"
+        link = "https://dengrejoin.com/bypass?token=abc123"
         self.assertEqual(parse_bypass_token(link), "abc123")
-        self.assertEqual(parse_bypass_origin(link), "https://rejoin.deng.my.id")
+        self.assertEqual(parse_bypass_origin(link), "https://dengrejoin.com")
 
 
 class FirstPackageTests(unittest.TestCase):
@@ -64,7 +64,7 @@ class LimeFlowTests(unittest.TestCase):
                         "agent.lime_delta_key_bypass._capture_token_from_device",
                         return_value=(
                             "tok123",
-                            "https://rejoin.deng.my.id",
+                            "https://dengrejoin.com",
                             "logcat",
                         ),
                     ):

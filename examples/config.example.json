@@ -28,7 +28,7 @@
     "last_check_at": null,
     "last_status": "not_configured",
     "mode": "remote",
-    "server_url": "https://rejoin.deng.my.id"
+    "server_url": "https://dengrejoin.com"
   },
   "log_level": "INFO",
   "max_fast_failures": 3,

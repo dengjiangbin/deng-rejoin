@@ -91,7 +91,7 @@ LICENSE_KEY_PREFIX = "DENG"
 LICENSE_KEY_PATTERN = r"^DENG-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$"
 
 # Public beta license + download API (HTTPS only for production clients).
-DEFAULT_LICENSE_SERVER_URL = "https://rejoin.deng.my.id"
+DEFAULT_LICENSE_SERVER_URL = "https://dengrejoin.com"
 YESCAPTCHA_API_BASE = "https://api.yescaptcha.com"
 
 SENSITIVE_URL_PARAM_NAMES = {

@@ -245,7 +245,7 @@ class InstallCommandTests(unittest.TestCase):
         self.assertIn("Desktop Copy:", text)
         self.assertIn("Mobile Copy:", text)
         self.assertNotIn("After install:", text)
-        self.assertIn("rejoin.deng.my.id/install/", text)
+        self.assertIn("dengrejoin.com/install/", text)
         self.assertNotIn("raw.githubusercontent.com", text)
 
     def test_selected_public_version_uses_pinned_install_endpoint(self) -> None:
@@ -257,7 +257,7 @@ class InstallCommandTests(unittest.TestCase):
             install_ref="refs/tags/v1.0.0",
         )
         text = rv.format_install_instructions_plain(info)
-        self.assertIn("rejoin.deng.my.id/install/v1.0.0", text)
+        self.assertIn("dengrejoin.com/install/v1.0.0", text)
         self.assertNotIn("/install/latest", text)
         self.assertNotIn("/install/test/latest", text)
 
@@ -288,7 +288,7 @@ class InstallCommandTests(unittest.TestCase):
             label="v1.0.0",
             install_ref="refs/tags/v1.0.0",
         )
-        cmd = "curl -fsSL https://rejoin.deng.my.id/install/v1.0.0 -o install.sh && bash install.sh"
+        cmd = "curl -fsSL https://dengrejoin.com/install/v1.0.0 -o install.sh && bash install.sh"
         text = rv.format_install_instructions_plain(info)
         mobile = text.split("Mobile Copy:\n", 1)[1]
         self.assertEqual(mobile, f"`{cmd}`")

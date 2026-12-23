@@ -225,7 +225,7 @@ class TestInstallerScript(unittest.TestCase):
     def _make_script(self, sha: str = "abc123def456abc123def456abc123def456abc123def456abc123def456abc123") -> str:
         from agent.bootstrap_installer import render_direct_install_bootstrap
         return render_direct_install_bootstrap(
-            base_url="https://rejoin.deng.my.id",
+            base_url="https://dengrejoin.com",
             package_sha256=sha,
             banner_lines=("Version: main-dev",),
         )
@@ -579,7 +579,7 @@ class TestInstallerPosixShSyntax(unittest.TestCase):
     def _get_script(self) -> str:
         from agent.bootstrap_installer import render_direct_install_bootstrap
         return render_direct_install_bootstrap(
-            base_url="https://rejoin.deng.my.id",
+            base_url="https://dengrejoin.com",
             package_sha256="a" * 64,
         )
 

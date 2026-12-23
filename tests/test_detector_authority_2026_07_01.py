@@ -595,7 +595,7 @@ class T09_CrashDialogTriggersRecovery(unittest.TestCase):
     "installer tests skipped (DENG_SKIP_INSTALLER_TESTS=1)"
 )
 class T10_InstallerScriptValid(unittest.TestCase):
-    _BASE_URL = "https://rejoin.deng.my.id"
+    _BASE_URL = "https://dengrejoin.com"
 
     def _get(self, path: str, timeout: int = 15):
         import urllib.request
@@ -642,7 +642,7 @@ class T10_InstallerScriptValid(unittest.TestCase):
     "installer tests skipped"
 )
 class T11_ArtifactSHAMatches(unittest.TestCase):
-    _BASE_URL = "https://rejoin.deng.my.id"
+    _BASE_URL = "https://dengrejoin.com"
 
     def _get_json(self, path: str, timeout: int = 15):
         import urllib.request, json
@@ -678,7 +678,7 @@ class T11_ArtifactSHAMatches(unittest.TestCase):
 class T12_StableLatestUnchanged(unittest.TestCase):
     """Publishing test/latest must never touch stable/latest."""
 
-    _BASE_URL = "https://rejoin.deng.my.id"
+    _BASE_URL = "https://dengrejoin.com"
 
     def _installer_body(self, path: str) -> str | None:
         import urllib.request
