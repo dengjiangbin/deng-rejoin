@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.23-3"
-AGENT_LABEL="v0.9.1"
+AGENT_VERSION="2026.12.23-4"
+AGENT_LABEL="v0.9.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2666,6 +2666,9 @@ loop(){
 main(){
   load_conf
   SERVER=$(launcher_server)          # always the same server as `start deng`
+  if [ "$SERVER" = "https://rejoin.deng.my.id" ]; then   # retired address: move the home server to the live origin (door still uses api.dengrejoin.com)
+    SERVER="$DEFAULT_SERVER"; printf '%s\n' "$SERVER" > "$LAUNCH_DIR/server" 2>/dev/null; save_conf
+  fi
   # one agent per phone
   if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null && [ "$(cat "$PIDFILE")" != "$$" ]; then
     say "Agent already running (PID $(cat "$PIDFILE"))."; exit 0
