@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-3"
-AGENT_LABEL="v0.9.8"
+AGENT_VERSION="2026.12.25-4"
+AGENT_LABEL="v0.9.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1720,7 +1720,18 @@ apk_job(){ local pl="$1" job n i name url auth size f t out free need ok=0 bad=0
     t="/data/local/tmp/deng_apk_${job}_$i.apk"
     un=$(jq -r ".items[$i].uninstall // empty" <<<"$pl")
     [[ "$un" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$ ]] && root "pm uninstall '$un'" >/dev/null 2>&1
-    out=$(root "cp '$f' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1); rm -f "$f"
+    out=$(root "cp '$f' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
+    if ! grep -q '^Success' <<<"$out" && grep -q 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' <<<"$out"; then
+      # Same package, different signature. For our OWN clones (com.moons.*) only, replace it in place: uninstall the old
+      # one and install the new build. Nothing of value is lost — the clone signs back in from the cookie bank. This is how
+      # a re-signed clone build (e.g. the one carrying the Door provider) rolls out with ZERO action on the phone.
+      local repp; repp=$(grep -oE '[Pp]ackage [A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+' <<<"$out" | head -1 | awk '{print $2}')
+      if [[ "$repp" == com.moons.* ]]; then
+        root "pm uninstall '$repp'" >/dev/null 2>&1
+        out=$(root "cp '$f' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
+      fi
+    fi
+    rm -f "$f"
     if grep -q '^Success' <<<"$out"; then ok=$((ok+1)); APK_FS=ok; apk_say "$job" installing 100 "$name" || { cancel=1; break; }
     else bad=$((bad+1)); APK_FP=$(grep -oE '[Pp]ackage [A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+' <<<"$out" | head -1 | awk '{print $2}')
       out=$(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)
