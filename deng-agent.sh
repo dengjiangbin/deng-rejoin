@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-1"
-AGENT_LABEL="v0.9.6"
+AGENT_VERSION="2026.12.25-2"
+AGENT_LABEL="v0.9.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1277,7 +1277,7 @@ cookie_restore_auto(){
   local p empties=()
   for p in "${APPS[@]}"; do is_clone "$p" || continue; SIGNED_T[$p]=0; [ "$(clone_signed "$p")" = true ] || empties+=("$p"); done
   [ ${#empties[@]} -gt 0 ] || { echo 'every clone is already signed in — nothing to fill'; return 0; }
-  api GET /api/device/cookies; [ "$HTTP" = 200 ] || { echo 'could not read the account bank'; return 1; }
+  api GET /api/device/cookie-bank; [ "$HTTP" = 200 ] || { echo 'could not read the account bank'; return 1; }
   local n; n=$(jq -r '.cookies | length' <<<"$RESP" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || { echo 'account bank is empty'; return 1; }
   echo "${#empties[@]} empty clone(s), $n account(s) in the bank"
   local i=0 ok=0 cid ck
