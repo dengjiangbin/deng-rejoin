@@ -86,19 +86,33 @@ def build(in_apk, out_apk, dex_path, pkg):
             d = comp.compress(content) + comp.flush()
             write_entry(name, d, 8, binascii.crc32(content) & 0xffffffff, len(content))
 
+    # Pick the next free, CONTIGUOUS dex slot. Android's multidex loads classes.dex, classes2.dex, … up to the first gap,
+    # so our provider must land at (highest existing N)+1 — a small clone goes to classes6.dex, the full Roblox base may
+    # already have many dex files and go higher. A hardcoded number would collide or sit past a gap and never load.
+    maxn = 1
+    for zi, _d in entries:
+        nm = zi.filename
+        if nm == "classes.dex":
+            maxn = max(maxn, 1)
+        elif nm.startswith("classes") and nm.endswith(".dex") and nm[7:-4].isdigit():
+            maxn = max(maxn, int(nm[7:-4]))
+    dex_name = "classes%d.dex" % (maxn + 1)
+
     done_manifest = False
     for zi, data in entries:
         n = zi.filename
         base = n.split("/")[-1]
         if n.startswith("META-INF/") and (base.endswith(".RSA") or base.endswith(".SF") or base.endswith(".MF")):
             continue
+        if n == dex_name:
+            raise SystemExit("source already has " + dex_name + " (dex count changed?) — rerun")
         if n == "AndroidManifest.xml":
             add("AndroidManifest.xml", patched, prefer_store=False); done_manifest = True; continue
         # copy verbatim (preserve original compression + bytes)
         write_entry(n, data, zi.compress_type, zi.CRC, zi.file_size)
     if not done_manifest:
         raise SystemExit("AndroidManifest.xml not found in source")
-    add("classes6.dex", dex, prefer_store=False)
+    add(dex_name, dex, prefer_store=False)
 
     # central directory
     cd_off = out.tell()
