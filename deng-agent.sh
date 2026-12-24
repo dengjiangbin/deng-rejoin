@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-4"
-AGENT_LABEL="v0.9.9"
+AGENT_VERSION="2026.12.25-5"
+AGENT_LABEL="v0.10.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1279,6 +1279,49 @@ ui_reconnect(){
 # test input for the two above: a cookie/pkg straight from the command line, or @file to avoid pasting a long cookie
 _arg_or_file(){ case "$1" in @*) cat "${1#@}" 2>/dev/null;; *) printf '%s' "$1";; esac; }
 
+# #1a On-phone clone injector. Turns an installed clone into a provider-injected, signed clone so the baked Door provider
+# can sign it in natively from INSIDE the app (the WebView CookieManager step root cannot do from outside). Self-provisions
+# the Termux tools, fetches dengject.py + the generic Door dex from the repo, patches the clone's OWN apk (no resource
+# recompile — appcloner's custom resources break aapt), re-signs and reinstalls. Heavy (pulls the ~100MB clone apk) but
+# runs once per clone; door_injected() is true afterwards so it is skipped.
+DOOR_RAW="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main"
+dlog(){ printf '[%s]   door: %s\n' "$(date '+%m-%d %H:%M:%S')" "$1" >> "$BASE/agent.log" 2>/dev/null; }
+door_injected(){ root "dumpsys package '$1' 2>/dev/null" 2>/dev/null | grep -q "$1\.dengdoor"; }
+door_tools(){   # make sure python+pyaxml (manifest patch) and keytool+apksigner (sign) are present on this phone
+  command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
+  python3 -c 'import lxml' 2>/dev/null || { pkg install -y python-lxml >/dev/null 2>&1 || pip install --quiet lxml >/dev/null 2>&1; }
+  python3 -c 'import pyaxml' 2>/dev/null || pip install --quiet pyaxml >/dev/null 2>&1
+  command -v keytool >/dev/null 2>&1 || pkg install -y openjdk-17 >/dev/null 2>&1
+  command -v apksigner >/dev/null 2>&1 || pkg install -y apksigner >/dev/null 2>&1
+  python3 -c 'import pyaxml,lxml' 2>/dev/null && command -v apksigner >/dev/null 2>&1 && command -v keytool >/dev/null 2>&1
+}
+door_inject(){
+  local pkg="$1" D="$BASE/door" uid; uid=$(id -u)
+  allowed "$pkg" || { echo 'unknown clone'; return 1; }
+  is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
+  mkdir -p "$D"
+  door_injected "$pkg" && { echo "${pkg##*.}: already injected"; return 0; }
+  dlog "${pkg##*.}: injecting provider (first time; pulling the clone apk, a few min)…"
+  door_tools || { dlog "${pkg##*.}: tool setup failed (need python+pyaxml, keytool, apksigner)"; echo 'tools missing'; return 1; }
+  curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { dlog 'fetch dengject.py failed'; echo fail; return 1; }
+  curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { dlog 'fetch door dex failed'; echo fail; return 1; }
+  local ap; ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1)
+  [ -n "$ap" ] || { dlog "${pkg##*.}: apk path not found"; echo fail; return 1; }
+  root "cp '$ap' '$D/in.apk'; chown $uid:$uid '$D/in.apk' 2>/dev/null; chmod 644 '$D/in.apk'; restorecon '$D/in.apk' 2>/dev/null; true" >/dev/null 2>&1
+  [ -s "$D/in.apk" ] || { dlog "${pkg##*.}: apk pull failed"; echo fail; return 1; }
+  python3 "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$pkg" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
+  [ -s "$D/out.apk" ] || { dlog "${pkg##*.}: injected apk missing"; echo fail; return 1; }
+  [ -f "$D/deng.jks" ] || keytool -genkeypair -keystore "$D/deng.jks" -storepass deng -keypass deng -alias deng -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=DENG' >>"$BASE/agent.log" 2>&1
+  rm -f "$D/signed.apk"
+  apksigner sign --ks "$D/deng.jks" --ks-pass pass:deng --key-pass pass:deng --out "$D/signed.apk" "$D/out.apk" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: apksigner failed"; echo fail; return 1; }
+  root "pm uninstall '$pkg'" >/dev/null 2>&1
+  local t="/data/local/tmp/deng_door_$$.apk" out
+  out=$(root "cp '$D/signed.apk' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
+  rm -f "$D/in.apk" "$D/out.apk" "$D/signed.apk"
+  if grep -q '^Success' <<<"$out"; then dlog "${pkg##*.}: ✓ injected clone installed"; echo injected; return 0; fi
+  dlog "${pkg##*.}: install failed — $(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)"; echo 'install failed'; return 1
+}
+
 # #1b Auto cookie sign-in: find every signed-out clone on this phone and sign each into a DIFFERENT banked account
 # (one account per clone — two clones on one account trip Roblox error 276). This is the "search empty package, then
 # go in there" flow: clone_signed finds the empty ones, the account bank fills them. Reuses cookie_restore per clone.
@@ -1297,6 +1340,9 @@ cookie_restore_auto(){
     cid=$(jq -r ".cookies[$i].id" <<<"$RESP" 2>/dev/null); ck=$(jq -r ".cookies[$i].cookie" <<<"$RESP" 2>/dev/null); i=$((i+1))
     { [ -n "$ck" ] && [ "$ck" != null ]; } || { echo "${p##*.}: bank entry $cid has no cookie"; continue; }
     echo "— ${p##*.} <- account #$cid"
+    # empty clone + not yet carrying our provider → build the injected clone first, so the baked Door provider is present
+    # to install the cookie in-process on launch. One-time per clone (then door_injected is true and this is skipped).
+    door_injected "$p" || { echo "${p##*.}: building injected clone (first time, a few min)…"; door_inject "$p" >/dev/null 2>&1; }
     cookie_restore "$p" "$ck" && ok=$((ok+1))
   done
   # shortcut: distinct-within-this-run only; the lasting clone<->account map (so a clone keeps its account across
@@ -1459,6 +1505,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                cookie_restore "$rpkg" "$rck"; return $?;;
     ui_rejoin_clone) ui_reconnect "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;   # EXPERIMENTAL, website does not send this yet
     cookie_restore_auto) cookie_restore_auto; return $?;;                            # EXPERIMENTAL, website does not send this yet
+    door_inject) door_inject "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;          # EXPERIMENTAL: build+install the injected clone for one package
     freeform_open) local fpkg frect; fpkg=$(jq -r '.pkg // empty' <<<"$pl"); frect=$(jq -r '.rect // empty' <<<"$pl"); freeform_open "$fpkg" "$frect"; return $?;;   # EXPERIMENTAL
     delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     install_apk) ( apk_job "$pl" ) >/dev/null 2>&1 & echo 'install started'; return 0;;
