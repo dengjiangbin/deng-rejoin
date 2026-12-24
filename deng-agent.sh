@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-12"
-AGENT_LABEL="v0.10.7"
+AGENT_VERSION="2026.12.25-13"
+AGENT_LABEL="v0.10.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -625,6 +625,7 @@ exec_prep_one(){
     arceus) root "[ -e '$base/Arceus X' ] || mkdir -p '$base/Arceus X/Autoexec'" >/dev/null 2>&1 ;;   # shared /sdcard/Arceus X, or isolated /sdcard/<name>/Arceus X
     delta)  root "[ -e '$EXT_ROOT/$p/files/gloop/external/Autoexecute' ] || mkdir -p '$EXT_ROOT/$p/files/gloop/external/Autoexecute'" >/dev/null 2>&1 ;;
   esac
+  door_injected "$p" && door_grant "$p"   # an injected (re-signed) clone needs All Files Access; grant it every launch until it sticks
 }
 hb_install(){ [ -f "$TOOL" ] || return 0
   # disconnect detection off: the low memory script is still installed, once per tool version
@@ -1370,7 +1371,12 @@ door_tools(){   # make sure python+pyaxml (manifest patch) and keytool+apksigner
 # permissions, but All Files Access (MANAGE_EXTERNAL_STORAGE) is a special app-op that -g does NOT cover — and the
 # executor (Arceus X / Delta) needs it to reach its /sdcard script folder. Root grants it with appops, so the user never
 # has to toggle it by hand. Idempotent; safe to call every time.
-door_grant(){ root "appops set '$1' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; cmd appops set '$1' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; pm grant '$1' android.permission.READ_EXTERNAL_STORAGE 2>/dev/null; pm grant '$1' android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null; true" >/dev/null 2>&1; }
+door_grant(){ local p="$1" cur
+  cur=$(root "appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null; cmd appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null" 2>/dev/null)
+  case "$cur" in *allow*) return 0;; esac   # already granted — nothing to do, no log noise
+  root "appops set --user 0 '$p' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; appops set '$p' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; cmd appops set '$p' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; pm grant '$p' android.permission.READ_EXTERNAL_STORAGE 2>/dev/null; pm grant '$p' android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null; true" >/dev/null 2>&1
+  cur=$(root "appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null; cmd appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null" 2>/dev/null)
+  dlog "${p##*.}: all-files access → $(printf '%s' "$cur" | grep -oiE 'allow|ignore|deny|default' | head -1 || echo '?')"; }
 door_inject(){
   local pkg="$1" D="$BASE/door" uid; uid=$(id -u)
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
