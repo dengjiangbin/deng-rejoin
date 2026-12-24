@@ -13,7 +13,10 @@
 import sys, zipfile, struct, io
 
 def patch_manifest(raw, pkg):
-    from loguru import logger; logger.remove()
+    try:
+        from loguru import logger; logger.remove()   # silence pyaxml's logger when present; optional (not on-phone)
+    except Exception:
+        pass
     import lxml.etree as LET
     from pyaxml import AXML
     ANDROID = "http://schemas.android.com/apk/res/android"
