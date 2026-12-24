@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-18"
-AGENT_LABEL="v0.11.3"
+AGENT_VERSION="2026.12.25-19"
+AGENT_LABEL="v0.11.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1420,17 +1420,23 @@ door_tools_lite(){
 # The agent does the injection on-device for however many are non-baked; the AppCloner step (clone from the baked apk)
 # is a separate thing the user does later. No re-sign here — AppCloner signs, so Byfron keeps trusting the clone.
 door_bake(){
-  load_apps 2>/dev/null
+  [ ${#APPS[@]} -gt 0 ] || load_apps 2>/dev/null   # reuse the already-loaded set when called from Start/Rejoin
   local list=(); if [ ${#PICKED[@]} -gt 0 ]; then list=("${PICKED[@]}"); else list=("${APPS[@]}"); fi
-  [ ${#list[@]} -gt 0 ] || { echo 'no packages selected — pick packages first, then bake'; return 1; }
+  [ ${#list[@]} -gt 0 ] || { echo 'no packages to bake'; return 0; }
+  # anything non-baked and not already prepared?
+  local p dest need=0
+  for p in "${list[@]}"; do door_injected "$p" && continue; dest="/storage/emulated/0/Download/${p##*.}-door.apk"; root "[ -e '$dest' ]" 2>/dev/null && continue; need=1; break; done
+  [ "$need" = 1 ] || { echo 'all selected packages already baked or prepared'; return 0; }
   door_tools_lite || { echo 'tool setup failed (need python + pyaxml + lxml)'; return 1; }
   local D="$BASE/door" uid; uid=$(id -u); mkdir -p "$D"
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { echo 'fetch dengject.py failed'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { echo 'fetch door dex failed'; return 1; }
   root "mkdir -p /storage/emulated/0/Download" >/dev/null 2>&1
-  local n=0 skip=0 fail=0 p ap dest
+  local n=0 skip=0 fail=0 ap
   for p in "${list[@]}"; do
-    door_injected "$p" && { skip=$((skip+1)); continue; }        # already baked (door present)
+    door_injected "$p" && { skip=$((skip+1)); continue; }        # already baked (door present in the installed clone)
+    dest="/storage/emulated/0/Download/${p##*.}-door.apk"
+    root "[ -e '$dest' ]" 2>/dev/null && { skip=$((skip+1)); continue; }   # baked apk already waiting in Download — don't redo it every Start
     ap=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1); [ -n "$ap" ] || { fail=$((fail+1)); continue; }
     root "cp '$ap' '$D/in.apk'; chown $uid:$uid '$D/in.apk' 2>/dev/null; chmod 644 '$D/in.apk'; restorecon '$D/in.apk' 2>/dev/null; true" >/dev/null 2>&1
     [ -s "$D/in.apk" ] || { fail=$((fail+1)); continue; }
@@ -1501,6 +1507,10 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
   case "$action" in
     start_all) # the same Start as the Termux menu: grid for every clone, each opened into its private server, monitor on
+               # Auto-bake: any selected package that doesn't have the Door yet gets a baked apk in Download (for AppCloner),
+               # in the background so it never holds up the launch. Skips packages already baked or already prepared, so it's
+               # a no-op on normal Starts.
+               ( door_bake 2>&1 | while IFS= read -r l; do printf '[%s]   bake: %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done ) >> "$BASE/agent.log" 2>&1 &
                # EXPERIMENTAL real-flow test: when the payload carries autosignin (the server sets it only for the
                # superadmin's Start), wait for the clones to boot, then sign every still-empty clone in from the bank.
                # Everything is logged to agent.log, so the result shows on the website Log and in the diagnostic.
@@ -1614,7 +1624,8 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                [ "$(mon_on)" = true ] && mon_off
                n=0; for p in "${APPS[@]}"; do kw_alive "$p" && n=$((n+1)); root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; done
                kw_stopped; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off — every clone on standby";;
-    rejoin_all) DELAY=$(clone_delay); local n=0
+    rejoin_all) ( door_bake 2>&1 | while IFS= read -r l; do printf '[%s]   bake: %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done ) >> "$BASE/agent.log" 2>&1 &   # auto-bake non-baked packages, background
+                DELAY=$(clone_delay); local n=0
                local o=0; for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; url=$(want_url "$p")
                  if [ -n "$url" ]; then rejoin_one "$p" "$url" || ok=0; n=$((n+1))
                  else root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; sleep 1; open_one "$p" && o=$((o+1)); fi; sleep "$DELAY"; done
