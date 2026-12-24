@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-17"
-AGENT_LABEL="v0.11.2"
+AGENT_VERSION="2026.12.25-18"
+AGENT_LABEL="v0.11.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1416,25 +1416,31 @@ door_tools_lite(){
   python3 -c 'import pyaxml' 2>/dev/null || pip install --quiet pyaxml >/dev/null 2>&1
   python3 -c 'import pyaxml,lxml' 2>/dev/null; }
 
-# Bake the Door provider into the phone's base Roblox and drop the result in Download, so the user clones THAT in
-# AppCloner (AppCloner signs it, so Byfron keeps trusting it — no re-sign, no crash). The agent does the injection
-# on-device; the only step left for the user is the AppCloner clone itself (a GUI we can't drive).
+# Bake the Door provider into the packages the user selected that don't have it yet, and drop each result in Download.
+# The agent does the injection on-device for however many are non-baked; the AppCloner step (clone from the baked apk)
+# is a separate thing the user does later. No re-sign here — AppCloner signs, so Byfron keeps trusting the clone.
 door_bake(){
-  local pkg="${1:-com.roblox.client}" D="$BASE/door" uid ap dest; uid=$(id -u); mkdir -p "$D"
-  ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1)
-  [ -n "$ap" ] || { echo "base Roblox ($pkg) is not installed here — install it, then bake"; return 1; }
+  load_apps 2>/dev/null
+  local list=(); if [ ${#PICKED[@]} -gt 0 ]; then list=("${PICKED[@]}"); else list=("${APPS[@]}"); fi
+  [ ${#list[@]} -gt 0 ] || { echo 'no packages selected — pick packages first, then bake'; return 1; }
   door_tools_lite || { echo 'tool setup failed (need python + pyaxml + lxml)'; return 1; }
+  local D="$BASE/door" uid; uid=$(id -u); mkdir -p "$D"
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { echo 'fetch dengject.py failed'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { echo 'fetch door dex failed'; return 1; }
-  root "cp '$ap' '$D/in.apk'; chown $uid:$uid '$D/in.apk' 2>/dev/null; chmod 644 '$D/in.apk'; restorecon '$D/in.apk' 2>/dev/null; true" >/dev/null 2>&1
-  [ -s "$D/in.apk" ] || { echo 'could not read the base Roblox apk'; return 1; }
-  python3 -I "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$pkg" >>"$BASE/agent.log" 2>&1 || { echo 'bake failed'; rm -f "$D/in.apk" "$D/out.apk"; return 1; }
-  [ -s "$D/out.apk" ] || { echo 'baked apk missing'; rm -f "$D/in.apk"; return 1; }
-  dest="/storage/emulated/0/Download/roblox-door.apk"
-  root "mkdir -p /storage/emulated/0/Download; cp '$D/out.apk' '$dest'; chmod 644 '$dest'; am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$dest' >/dev/null 2>&1; true" >/dev/null 2>&1
-  rm -f "$D/in.apk" "$D/out.apk"
-  dlog "baked Roblox saved to Download/roblox-door.apk"
-  echo "Saved to Download/roblox-door.apk — open AppCloner, clone from this file (your usual options), install the clone. Done."
+  root "mkdir -p /storage/emulated/0/Download" >/dev/null 2>&1
+  local n=0 skip=0 fail=0 p ap dest
+  for p in "${list[@]}"; do
+    door_injected "$p" && { skip=$((skip+1)); continue; }        # already baked (door present)
+    ap=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1); [ -n "$ap" ] || { fail=$((fail+1)); continue; }
+    root "cp '$ap' '$D/in.apk'; chown $uid:$uid '$D/in.apk' 2>/dev/null; chmod 644 '$D/in.apk'; restorecon '$D/in.apk' 2>/dev/null; true" >/dev/null 2>&1
+    [ -s "$D/in.apk" ] || { fail=$((fail+1)); continue; }
+    python3 -I "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$p" >>"$BASE/agent.log" 2>&1 && [ -s "$D/out.apk" ] || { fail=$((fail+1)); rm -f "$D/in.apk" "$D/out.apk"; continue; }
+    dest="/storage/emulated/0/Download/${p##*.}-door.apk"
+    root "cp '$D/out.apk' '$dest'; chmod 644 '$dest'; am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$dest' >/dev/null 2>&1; true" >/dev/null 2>&1
+    rm -f "$D/in.apk" "$D/out.apk"; n=$((n+1))
+  done
+  dlog "baked $n package(s) to Download (skipped $skip already-baked, $fail failed)"
+  echo "baked $n package(s) → Download/$([ $skip -gt 0 ] && echo " · $skip already baked")$([ $fail -gt 0 ] && echo " · $fail failed"). AppCloner (separate) clones them next."
 }
 
 # #1b Auto cookie sign-in: find every signed-out clone on this phone and sign each into a DIFFERENT banked account
