@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-14"
-AGENT_LABEL="v0.10.9"
+AGENT_VERSION="2026.12.25-15"
+AGENT_LABEL="v0.11.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2864,6 +2864,7 @@ loop(){
   local sid; while read -r sid; do [ -n "$sid" ] && SENT[$sid]=1; done < <(tail -n 100 "$BASE/taken_ids" 2>/dev/null)
   local tick=0 st body rev c id
   load_apps; hb_install
+  for p in "${APPS[@]}"; do door_injected "$p" && door_grant "$p"; done   # injected clones get All Files Access at agent startup, before any Start/launch
   agent_watchdog
   local TOOL_MT; TOOL_MT=$(stat -c %Y "$TOOL" 2>/dev/null)
   while true; do
