@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-2"
-AGENT_LABEL="v0.9.7"
+AGENT_VERSION="2026.12.25-3"
+AGENT_LABEL="v0.9.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1246,6 +1246,17 @@ cookie_restore(){
   wrote=$(root "cat '$pf' 2>/dev/null" 2>/dev/null); [ "${#wrote}" -gt 50 ] || { echo "${pkg##*.}: prefs write failed"; return 1; }
   # shortcut: we do NOT touch the webview Cookies sqlite — recent Chromium encrypts the value with an OS-keystore key, so
   # a plaintext insert would not be read back; the native handler above is where Roblox keeps its session. (webview DB skipped)
+  # Hand the cookie to the in-clone Door provider (baked into the GL00M-door clone build). It runs on boot and installs the
+  # session through the WebView CookieManager API from INSIDE the app — the one step root can't do from outside, which is
+  # why the prefs/native-storage write alone never hydrated. Clones without the provider just ignore this file.
+  local dpf="$dd/shared_prefs/dengdoor.xml"
+  local dxml="<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name=\"ck\">$(cr_xmlesc "$ck")</string>
+</map>"
+  printf '%s' "$dxml" | root "mkdir -p '$dd/shared_prefs' && cat > '$dpf'" >/dev/null 2>&1
+  [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] && root "chown '$owner' '$dpf'; chmod 660 '$dpf'; restorecon '$dpf' 2>/dev/null; true" >/dev/null 2>&1
+  root "s=\$(ls '$dd/shared_prefs/'*.xml 2>/dev/null | grep -vE 'dengdoor|WebViewCookieHandlerNativeStorage' | head -1); [ -n \"\$s\" ] && chcon --reference \"\$s\" '$dpf' 2>/dev/null; true" >/dev/null 2>&1
   echo "${pkg##*.}: seeded session — launching to verify…"
   open_one "$pkg" >/dev/null 2>&1
   local i signed=false
