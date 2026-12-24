@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-16"
-AGENT_LABEL="v0.11.1"
+AGENT_VERSION="2026.12.25-17"
+AGENT_LABEL="v0.11.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1409,6 +1409,34 @@ door_inject(){
   dlog "${pkg##*.}: install failed — $(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)"; echo 'install failed'; return 1
 }
 
+# Just the tools baking needs (no signing — AppCloner signs the clone): python + pyaxml + lxml.
+door_tools_lite(){
+  command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
+  python3 -c 'import lxml' 2>/dev/null || { pkg install -y python-lxml >/dev/null 2>&1 || pip install --quiet lxml >/dev/null 2>&1; }
+  python3 -c 'import pyaxml' 2>/dev/null || pip install --quiet pyaxml >/dev/null 2>&1
+  python3 -c 'import pyaxml,lxml' 2>/dev/null; }
+
+# Bake the Door provider into the phone's base Roblox and drop the result in Download, so the user clones THAT in
+# AppCloner (AppCloner signs it, so Byfron keeps trusting it — no re-sign, no crash). The agent does the injection
+# on-device; the only step left for the user is the AppCloner clone itself (a GUI we can't drive).
+door_bake(){
+  local pkg="${1:-com.roblox.client}" D="$BASE/door" uid ap dest; uid=$(id -u); mkdir -p "$D"
+  ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1)
+  [ -n "$ap" ] || { echo "base Roblox ($pkg) is not installed here — install it, then bake"; return 1; }
+  door_tools_lite || { echo 'tool setup failed (need python + pyaxml + lxml)'; return 1; }
+  curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { echo 'fetch dengject.py failed'; return 1; }
+  curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { echo 'fetch door dex failed'; return 1; }
+  root "cp '$ap' '$D/in.apk'; chown $uid:$uid '$D/in.apk' 2>/dev/null; chmod 644 '$D/in.apk'; restorecon '$D/in.apk' 2>/dev/null; true" >/dev/null 2>&1
+  [ -s "$D/in.apk" ] || { echo 'could not read the base Roblox apk'; return 1; }
+  python3 -I "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$pkg" >>"$BASE/agent.log" 2>&1 || { echo 'bake failed'; rm -f "$D/in.apk" "$D/out.apk"; return 1; }
+  [ -s "$D/out.apk" ] || { echo 'baked apk missing'; rm -f "$D/in.apk"; return 1; }
+  dest="/storage/emulated/0/Download/roblox-door.apk"
+  root "mkdir -p /storage/emulated/0/Download; cp '$D/out.apk' '$dest'; chmod 644 '$dest'; am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$dest' >/dev/null 2>&1; true" >/dev/null 2>&1
+  rm -f "$D/in.apk" "$D/out.apk"
+  dlog "baked Roblox saved to Download/roblox-door.apk"
+  echo "Saved to Download/roblox-door.apk — open AppCloner, clone from this file (your usual options), install the clone. Done."
+}
+
 # #1b Auto cookie sign-in: find every signed-out clone on this phone and sign each into a DIFFERENT banked account
 # (one account per clone — two clones on one account trip Roblox error 276). This is the "search empty package, then
 # go in there" flow: clone_signed finds the empty ones, the account bank fills them. Reuses cookie_restore per clone.
@@ -1596,6 +1624,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     ui_rejoin_clone) ui_reconnect "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;   # EXPERIMENTAL, website does not send this yet
     cookie_restore_auto) cookie_restore_auto; return $?;;                            # EXPERIMENTAL, website does not send this yet
     door_inject) door_inject "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;          # EXPERIMENTAL: build+install the injected clone for one package
+    door_bake) door_bake "$(jq -r '.pkg // "com.roblox.client"' <<<"$pl")"; return $?;;  # bake the Door into base Roblox → Download, for the user to clone in AppCloner
     freeform_open) local fpkg frect; fpkg=$(jq -r '.pkg // empty' <<<"$pl"); frect=$(jq -r '.rect // empty' <<<"$pl"); freeform_open "$fpkg" "$frect"; return $?;;   # EXPERIMENTAL
     delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     install_apk) ( apk_job "$pl" ) >/dev/null 2>&1 & echo 'install started'; return 0;;
@@ -2927,7 +2956,7 @@ loop(){
         id=$(jq -r '.id' <<<"$c"); [ -n "${SENT[$id]:-}" ] && continue
         SENT[$id]=1; printf '%s\n' "$id" >> "$BASE/taken_ids"
         act=$(jq -r '.action' <<<"$c")
-        if [ "$act" = get_logs ] || [ "$act" = update_agent ]; then
+        if [ "$act" = get_logs ] || [ "$act" = update_agent ] || [ "$act" = door_bake ]; then
           # never queued behind a long Start: a report and an update request run right away, on their own
           ( say "→ $act (#$id)"; pl=$(jq -c '.payload' <<<"$c"); res=$(run_command "$act" "$pl"); rc=$?
             api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')" ) &
