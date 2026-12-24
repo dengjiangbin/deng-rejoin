@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-19"
-AGENT_LABEL="v0.11.4"
+AGENT_VERSION="2026.12.25-20"
+AGENT_LABEL="v1.0.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -313,7 +313,9 @@ clone_signed(){ # true only if this clone is NATIVELY logged in — the app deci
 #             everything else before a clone). Max clones-alive for a dedicated farming phone; tighter on the system.
 # Lynx is non-root and can only hint (onTrimMemory/importance) — we set oom directly, so our protection is real, not a wish.
 optimize_device(){ local x; x=$(cfg_num RAMX 1)
-  root "settings put global window_animation_scale 0 2>/dev/null; settings put global transition_animation_scale 0 2>/dev/null; settings put global animator_duration_scale 0 2>/dev/null; am kill-all 2>/dev/null; $([ "$x" = 1 ] && echo 'sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null;') true" >/dev/null 2>&1; }
+  # NOTE: no 'am kill-all' — on a farm phone that kills the clones themselves (they sit in the background). Freeing RAM
+  # is the low-memory killer's job, and ram_protect_all already pins the clones so it never touches them.
+  root "settings put global window_animation_scale 0 2>/dev/null; settings put global transition_animation_scale 0 2>/dev/null; settings put global animator_duration_scale 0 2>/dev/null; $([ "$x" = 1 ] && echo 'sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null;') true" >/dev/null 2>&1; }
 ram_protect_all(){ local now p pid oom stamp="$BASE/.ramprot"; now=$(date +%s)
   [ -f "$stamp" ] && [ $((now - $(cat "$stamp" 2>/dev/null || echo 0))) -lt 60 ] && return 0
   printf '%s' "$now" > "$stamp" 2>/dev/null
@@ -626,7 +628,7 @@ exec_prep_one(){
     arceus) root "[ -e '$base/Arceus X' ] || mkdir -p '$base/Arceus X/Autoexec'" >/dev/null 2>&1 ;;   # shared /sdcard/Arceus X, or isolated /sdcard/<name>/Arceus X
     delta)  root "[ -e '$EXT_ROOT/$p/files/gloop/external/Autoexecute' ] || mkdir -p '$EXT_ROOT/$p/files/gloop/external/Autoexecute'" >/dev/null 2>&1 ;;
   esac
-  door_injected "$p" && door_grant "$p"   # an injected (re-signed) clone needs All Files Access; grant it every launch until it sticks
+  door_grant "$p"   # every clone needs All Files Access for its executor to reach /sdcard; grant it each launch (idempotent)
 }
 hb_install(){ [ -f "$TOOL" ] || return 0
   # disconnect detection off: the low memory script is still installed, once per tool version
@@ -2912,7 +2914,7 @@ loop(){
   local sid; while read -r sid; do [ -n "$sid" ] && SENT[$sid]=1; done < <(tail -n 100 "$BASE/taken_ids" 2>/dev/null)
   local tick=0 st body rev c id
   load_apps; hb_install
-  for p in "${APPS[@]}"; do door_injected "$p" && door_grant "$p"; done   # injected clones get All Files Access at agent startup, before any Start/launch
+  for p in "${APPS[@]}"; do nolua "$p" || door_grant "$p"; done   # every clone gets All Files Access at agent startup, before any launch
   agent_watchdog
   local TOOL_MT; TOOL_MT=$(stat -c %Y "$TOOL" 2>/dev/null)
   while true; do
