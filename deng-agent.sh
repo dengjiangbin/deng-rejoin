@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-13"
-AGENT_LABEL="v0.10.8"
+AGENT_VERSION="2026.12.25-14"
+AGENT_LABEL="v0.10.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -454,8 +454,9 @@ probe_sys(){
   ram_t=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null); [ -n "$ram_t" ] || ram_t=null
   ram_a=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null); [ -n "$ram_a" ] || ram_a=null
   dk=$(root 'df -kP /data 2>/dev/null || df -k /data' 2>/dev/null | awk 'NR>1 && $2 ~ /^[0-9]+$/ {printf "[%d,%d]", $2/1024, $3/1024; exit}'); [ -n "$dk" ] || dk='[null,null]'
-  jq -nc --argjson cpu "$cpu" --argjson cores "$cores" --argjson rt "$ram_t" --argjson ra "$ram_a" --argjson dk "$dk" \
-    '{cpu:$cpu,cores:$cores,ram_total:$rt,ram_used:(if $rt!=null and $ra!=null then $rt-$ra else null end),disk_total:$dk[0],disk_used:$dk[1]}' 2>/dev/null \
+  [ -n "${OS_VER:-}" ] || OS_VER=$(getprop ro.build.version.release 2>/dev/null)   # Android version, e.g. "12" — never changes, read once
+  jq -nc --argjson cpu "$cpu" --argjson cores "$cores" --argjson rt "$ram_t" --argjson ra "$ram_a" --argjson dk "$dk" --arg os "${OS_VER:-}" \
+    '{cpu:$cpu,cores:$cores,ram_total:$rt,ram_used:(if $rt!=null and $ra!=null then $rt-$ra else null end),disk_total:$dk[0],disk_used:$dk[1]} + (if $os != "" then {os:$os} else {} end)' 2>/dev/null \
     || printf '{}'
 }
 
