@@ -1213,6 +1213,61 @@ one_pkg(){ # validate payload.pkg is one of our clones; echoes it or fails
   local p; for p in "${APPS[@]}"; do [ "$p" = "$want" ] && { printf '%s' "$want"; return 0; }; done
   return 1
 }
+# ── EXPERIMENTAL, off the live fleet (dormant: reached only by a --restore/--uirejoin test flag or by a server
+# command the website does not send yet, so the normal agent loop never runs any of this) ──
+# #1 Cookie restore: seed a banked .ROBLOSECURITY into an empty clone so it boots already signed in, using Roblox's
+# own webview->native cookie-migration store (the format the app reads now; the key names are how a non-root rival
+# does it). With root we write the file straight in — no injected provider, no signing certificate. Then we launch and
+# let Roblox hydrate, and clone_signed tells us whether a REAL native login took (the wall the old cookie path hit).
+cr_xmlesc(){ printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+cookie_restore(){
+  local pkg="$1" ck="$2"
+  allowed "$pkg" || { echo 'unknown clone'; return 1; }
+  is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
+  [ "${#ck}" -gt 50 ] || { echo "${pkg##*.}: cookie empty/too short"; return 1; }
+  root "am force-stop $(fsu "$pkg")'$pkg'" >/dev/null 2>&1; sleep 1       # so it reads the seed fresh on next launch
+  local dd="/data/data/$pkg" pf="/data/data/$pkg/shared_prefs/WebViewCookieHandlerNativeStorage.xml" now owner wrote
+  now=$(( $(date +%s) * 1000 ))
+  # the native cookie handler value + the "already migrated" markers, so the app trusts the cookie as its own session
+  local xml="<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name=\".ROBLOSECURITY\">$(cr_xmlesc "$ck")</string>
+    <long name=\".ROBLOSECURITY__write_time\" value=\"$now\" />
+    <string name=\".ROBLOSECURITY__write_source\">MIGRATION</string>
+    <boolean name=\"__migrated_from_webview_v5__\" value=\"true\" />
+</map>"
+  # su only WRITES; Termux feeds the bytes on stdin (reading a Termux-private file AS root is unreliable under Magisk —
+  # the same proven method as the key/script push)
+  printf '%s' "$xml" | root "mkdir -p '$dd/shared_prefs' && cat > '$pf'" >/dev/null 2>&1
+  owner=$(root "stat -c '%u:%g' '$dd'" 2>/dev/null)
+  [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] && root "chown '$owner' '$pf'; chmod 660 '$pf'; restorecon '$pf' 2>/dev/null; true" >/dev/null 2>&1
+  # copy a sibling pref's SELinux label so the app is allowed to read this new file
+  root "s=\$(ls '$dd/shared_prefs/'*.xml 2>/dev/null | grep -v WebViewCookieHandlerNativeStorage | head -1); [ -n \"\$s\" ] && chcon --reference \"\$s\" '$pf' 2>/dev/null; true" >/dev/null 2>&1
+  wrote=$(root "cat '$pf' 2>/dev/null" 2>/dev/null); [ "${#wrote}" -gt 50 ] || { echo "${pkg##*.}: prefs write failed"; return 1; }
+  # shortcut: we do NOT touch the webview Cookies sqlite — recent Chromium encrypts the value with an OS-keystore key, so
+  # a plaintext insert would not be read back; the native handler above is where Roblox keeps its session. (webview DB skipped)
+  echo "${pkg##*.}: seeded session — launching to verify…"
+  open_one "$pkg" >/dev/null 2>&1
+  local i signed=false
+  for i in $(seq 1 12); do sleep 5; SIGNED_T[$pkg]=0; [ "$(clone_signed "$pkg")" = true ] && { signed=true; break; }; done
+  if [ "$signed" = true ]; then echo "${pkg##*.}: ✓ signed in natively — restore works"; return 0; fi
+  echo "${pkg##*.}: ✗ still signed out after 60s (Roblox did not hydrate a native session from the cookie)"; return 1
+}
+# #2 UI rejoin fallback: if a clone is stuck on Roblox's own disconnect/reconnect dialog, tap Reconnect with root input
+# instead of a full relaunch — game-agnostic, needs no Delta. A safety net for when the heartbeat relaunch is slow or
+# Delta is down. Does nothing unless a reconnect button is actually on screen. Reuses ui_dump/ui_bounds/ui_tap.
+ui_reconnect(){
+  local pkg="$1"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
+  root "pidof '$pkg'" >/dev/null 2>&1 || { echo "${pkg##*.}: not running"; return 1; }
+  root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; sleep 2    # bring its dialog to the front
+  local xml b; xml=$(ui_dump)
+  b=$(ui_bounds "$xml" "Reconnect|Rejoin|Try Again|Coba Lagi|Sambung lagi|Retry")
+  [ -n "$b" ] && { ui_tap "$b" && { echo "${pkg##*.}: tapped reconnect"; return 0; }; }
+  echo "${pkg##*.}: no reconnect button on screen"; return 1
+}
+# test input for the two above: a cookie/pkg straight from the command line, or @file to avoid pasting a long cookie
+_arg_or_file(){ case "$1" in @*) cat "${1#@}" 2>/dev/null;; *) printf '%s' "$1";; esac; }
+
 run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
   case "$action" in
@@ -1326,6 +1381,12 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                [ "$o" -gt 0 ] && { echo "rejoined $n, opened $o (no private link set)"; return 0; }; echo "rejoined $n";;
     cookie_capture) pkg=$(jq -r '.pkg // empty' <<<"$pl"); cookie_capture "$pkg"; return $?;;
     cookie_refresh) cookie_refresh "$(jq -r '.cid // empty' <<<"$pl")"; return $?;;
+    cookie_restore) local rpkg rcid rck; rpkg=$(jq -r '.pkg // empty' <<<"$pl"); rcid=$(jq -r '.cid // empty' <<<"$pl")   # EXPERIMENTAL, website does not send this yet
+               [[ "$rcid" =~ ^[0-9]+$ ]] || { echo 'bad cookie id'; return 1; }
+               rck=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$rcid" 2>/dev/null | jq -r '.cookie // empty' 2>/dev/null)
+               [ -n "$rck" ] || { echo 'cookie not found'; return 1; }
+               cookie_restore "$rpkg" "$rck"; return $?;;
+    ui_rejoin_clone) ui_reconnect "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;   # EXPERIMENTAL, website does not send this yet
     delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     install_apk) ( apk_job "$pl" ) >/dev/null 2>&1 & echo 'install started'; return 0;;
     start_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
@@ -2664,6 +2725,11 @@ loop(){
 }
 
 main(){
+  # experimental test hooks — off the live fleet; a normally-started agent gets no args and skips straight past these
+  case "${1:-}" in
+    --restore)  load_conf 2>/dev/null; load_apps 2>/dev/null; exec_map 2>/dev/null; cookie_restore "$2" "$(_arg_or_file "$3")"; exit $?;;
+    --uirejoin) load_conf 2>/dev/null; load_apps 2>/dev/null; exec_map 2>/dev/null; ui_reconnect "$2"; exit $?;;
+  esac
   load_conf
   SERVER=$(launcher_server)          # always the same server as `start deng`
   if [ "$SERVER" = "https://rejoin.deng.my.id" ]; then   # retired address: move the home server to the live origin (door still uses api.dengrejoin.com)
