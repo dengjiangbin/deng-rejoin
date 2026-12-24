@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-9"
-AGENT_LABEL="v0.10.4"
+AGENT_VERSION="2026.12.25-10"
+AGENT_LABEL="v0.10.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -821,12 +821,26 @@ exec_probe(){
 }
 exec_fingerprint(){ local ef="$BASE/exec/$1.type"; [ -s "$ef" ] || exec_probe "$1" >/dev/null 2>&1; cat "$ef" 2>/dev/null; }
 exec_storage(){ local sf="$BASE/exec/$1.store"; [ -s "$sf" ] || exec_probe "$1" >/dev/null 2>&1; cat "$sf" 2>/dev/null; }
-exec_map(){ local raw p e u pairs=''; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx; resolve_sd
-  for p in "${APPS[@]}"; do u=$(user_of "$p"); [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] || u=-; pairs+="$p:$u "; done
-  raw=$(root "SD='$SD_DIR'; SDON=$SD_ON; AX='${ARX_LIST:-$ARX_DIR}'; EXT='$EXT_ROOT'; PAIRS='$pairs'; REM='$(exe_rem)'; $EXEC_RS" 2>/dev/null)
-  local s h=''; while read -r p e s; do [ -n "$p" ] || continue; nolua "$p" && { EXE[$p]=''; continue; }; EXE[$p]=$e; [ "$s" = h ] && h+="$p:$e "; done <<< "$raw"; exe_rem_save $h
-  # folder scan found no executor for a clone → read its APK to get at least the TYPE, so the card shows Arceus/Delta, not "none"
-  local fp; for p in "${APPS[@]}"; do nolua "$p" && continue; [ -n "${EXE[$p]:-}" ] && continue; fp=$(exec_fingerprint "$p" 2>/dev/null); [ -n "$fp" ] && EXE[$p]="$fp"; done; }
+exec_map(){ local p e u raw pairs='' s h='' need='' t st; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx; resolve_sd
+  # Executor TYPE and SHARED/SEPARATE now come from the APK (reliable, known before any folder exists), not folder scanning.
+  #   arceus → arceus ; delta + shared storage → sdelta (shared /sdcard/Delta) ; delta + isolated storage → delta (per-clone).
+  # The folder scan is kept ONLY as a safety net for a clone whose APK can't be read. (Folders are still read elsewhere for
+  # the LIVE facts — heartbeat, which account, in-game — which the APK can't give.)
+  for p in "${APPS[@]}"; do
+    nolua "$p" && { EXE[$p]=''; continue; }
+    t=$(exec_fingerprint "$p" 2>/dev/null)
+    case "$t" in
+      arceus) EXE[$p]=arceus ;;
+      delta)  st=$(exec_storage "$p" 2>/dev/null); case "$st" in shared) EXE[$p]=sdelta ;; *) EXE[$p]=delta ;; esac ;;
+      *)      EXE[$p]=''; need+="$p " ;;   # APK unreadable → hand this one to the folder-scan safety net below
+    esac
+  done
+  if [ -n "$need" ]; then
+    for p in "${APPS[@]}"; do u=$(user_of "$p"); [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] || u=-; pairs+="$p:$u "; done
+    raw=$(root "SD='$SD_DIR'; SDON=$SD_ON; AX='${ARX_LIST:-$ARX_DIR}'; EXT='$EXT_ROOT'; PAIRS='$pairs'; REM='$(exe_rem)'; $EXEC_RS" 2>/dev/null)
+    while read -r p e s; do [ -n "$p" ] || continue; [[ " $need " == *" $p "* ]] || continue; nolua "$p" && continue; EXE[$p]=$e; [ "$s" = h ] && h+="$p:$e "; done <<< "$raw"
+    exe_rem_save $h
+  fi; }
 script_dirs(){ # prints every script folder: one per own-folder Delta clone, the shared Delta folder once, the shared Arceus X folder once
   exec_map
   local p ext dir owner arx=0 sdl=0
