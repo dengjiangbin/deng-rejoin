@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-22"
-AGENT_LABEL="v1.0.2"
+AGENT_VERSION="2026.12.25-23"
+AGENT_LABEL="v1.0.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1415,6 +1415,32 @@ door_inject(){
   dlog "${pkg##*.}: install failed — $(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)"; echo 'install failed'; return 1
 }
 
+# TEST loop: inject one clone on-device (Lynx-style re-sign) then capture exactly how Byfron/Roblox reacts, so each run
+# tells us what to fix. Pulls the real crash buffer + anti-cheat / sign-in log lines + whether it hydrated a session.
+door_test(){
+  [ ${#APPS[@]} -gt 0 ] || load_apps 2>/dev/null
+  local list=(); if [ ${#PICKED[@]} -gt 0 ]; then list=("${PICKED[@]}"); else list=("${APPS[@]}"); fi
+  local pkg='' p; for p in "${list[@]}"; do is_clone "$p" && { pkg="$p"; break; }; done
+  [ -n "$pkg" ] || { echo 'no clone to test'; return 1; }
+  dlog "TEST ${pkg##*.}: inject + capture why Byfron doesn't trust the re-signed clone…"
+  door_injected "$pkg" || door_inject "$pkg" >/dev/null 2>&1
+  door_injected "$pkg" || { dlog "TEST ${pkg##*.}: inject itself failed (see lines above)"; echo 'inject failed'; return 1; }
+  door_grant "$pkg"
+  root "logcat -b crash -c 2>/dev/null; logcat -c 2>/dev/null; true" >/dev/null 2>&1
+  root "am force-stop '$pkg' 2>/dev/null; monkey -p '$pkg' -c android.intent.category.LAUNCHER 1 2>/dev/null; true" >/dev/null 2>&1
+  sleep 45
+  local pid; pid=$(root "pidof '$pkg'" 2>/dev/null | awk '{print $1}')
+  {
+    printf '[%s] TEST %s: running=%s signed=%s\n' "$(date '+%m-%d %H:%M:%S')" "${pkg##*.}" "$([ -n "$pid" ] && echo yes || echo no)" "$(clone_signed "$pkg")"
+    echo "  --- crash buffer ---"
+    root "logcat -b crash -d 2>/dev/null" 2>/dev/null | grep -iE "fatal|hyperion|byfron|signature|tamper|integrit|sigabrt|libc|${pkg##*.}" | tail -30
+    echo "  --- anti-cheat / sign-in lines ---"
+    root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "hyperion|byfron|signature|certificate|tamper|integrit|roblosecurity|authenticated|install_fail|${pkg}" | tail -30
+    echo "  --- end TEST ${pkg##*.} ---"
+  } >> "$BASE/agent.log" 2>&1
+  echo "test done on ${pkg##*.} (running=$([ -n "$pid" ] && echo yes || echo no), signed=$(clone_signed "$pkg")) — full capture in Control Panel → Log / diagnostic"
+}
+
 # Just the tools baking needs (no signing — AppCloner signs the clone): python + pyaxml + lxml.
 door_tools_lite(){
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
@@ -1651,6 +1677,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     cookie_restore_auto) cookie_restore_auto; return $?;;                            # EXPERIMENTAL, website does not send this yet
     door_inject) door_inject "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;          # EXPERIMENTAL: build+install the injected clone for one package
     door_bake) door_bake "$(jq -r '.pkg // "com.roblox.client"' <<<"$pl")"; return $?;;  # bake the Door into base Roblox → Download, for the user to clone in AppCloner
+    door_test) door_test; return $?;;  # TEST: inject one clone + capture Byfron reaction
     freeform_open) local fpkg frect; fpkg=$(jq -r '.pkg // empty' <<<"$pl"); frect=$(jq -r '.rect // empty' <<<"$pl"); freeform_open "$fpkg" "$frect"; return $?;;   # EXPERIMENTAL
     delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     install_apk) ( apk_job "$pl" ) >/dev/null 2>&1 & echo 'install started'; return 0;;
@@ -2982,7 +3009,7 @@ loop(){
         id=$(jq -r '.id' <<<"$c"); [ -n "${SENT[$id]:-}" ] && continue
         SENT[$id]=1; printf '%s\n' "$id" >> "$BASE/taken_ids"
         act=$(jq -r '.action' <<<"$c")
-        if [ "$act" = get_logs ] || [ "$act" = update_agent ] || [ "$act" = door_bake ]; then
+        if [ "$act" = get_logs ] || [ "$act" = update_agent ] || [ "$act" = door_bake ] || [ "$act" = door_test ]; then
           # never queued behind a long Start: a report and an update request run right away, on their own
           ( say "→ $act (#$id)"; pl=$(jq -c '.payload' <<<"$c"); res=$(run_command "$act" "$pl"); rc=$?
             api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')" ) &
