@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.24-1"
-AGENT_LABEL="v0.9.4"
+AGENT_VERSION="2026.12.24-2"
+AGENT_LABEL="v0.9.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1321,6 +1321,9 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
   case "$action" in
     start_all) # the same Start as the Termux menu: grid for every clone, each opened into its private server, monitor on
+               # EXPERIMENTAL real-flow test: when the payload carries autosignin (the server sets it only for the
+               # superadmin's Start), wait for the clones to boot, then sign every still-empty clone in from the bank.
+               [ "$(jq -r '.autosignin // 0' <<<"$pl")" = 1 ] && ( sleep 90; cookie_restore_auto ) >/dev/null 2>&1 &
                load_apps; exec_map
                start_busy && start_cut   # a Start already opening clones in the background: cut it, this press starts fresh
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
