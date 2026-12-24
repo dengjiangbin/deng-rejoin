@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-10"
-AGENT_LABEL="v0.10.5"
+AGENT_VERSION="2026.12.25-11"
+AGENT_LABEL="v0.10.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1350,12 +1350,17 @@ door_tools(){   # make sure python+pyaxml (manifest patch) and keytool+apksigner
   command -v apksigner >/dev/null 2>&1 || pkg install -y apksigner >/dev/null 2>&1
   python3 -c 'import pyaxml,lxml' 2>/dev/null && command -v apksigner >/dev/null 2>&1 && command -v keytool >/dev/null 2>&1
 }
+# The re-signed injected clone is a fresh app identity, so it starts with no permissions. pm install -g grants runtime
+# permissions, but All Files Access (MANAGE_EXTERNAL_STORAGE) is a special app-op that -g does NOT cover — and the
+# executor (Arceus X / Delta) needs it to reach its /sdcard script folder. Root grants it with appops, so the user never
+# has to toggle it by hand. Idempotent; safe to call every time.
+door_grant(){ root "appops set '$1' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; cmd appops set '$1' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; pm grant '$1' android.permission.READ_EXTERNAL_STORAGE 2>/dev/null; pm grant '$1' android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null; true" >/dev/null 2>&1; }
 door_inject(){
   local pkg="$1" D="$BASE/door" uid; uid=$(id -u)
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
   mkdir -p "$D"
-  door_injected "$pkg" && { echo "${pkg##*.}: already injected"; return 0; }
+  door_injected "$pkg" && { door_grant "$pkg"; echo "${pkg##*.}: already injected"; return 0; }
   dlog "${pkg##*.}: injecting provider (first time; pulling the clone apk, a few min)…"
   door_tools || { dlog "${pkg##*.}: tool setup failed (need python+pyaxml, keytool, apksigner)"; echo 'tools missing'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { dlog 'fetch dengject.py failed'; echo fail; return 1; }
@@ -1377,7 +1382,7 @@ door_inject(){
   local t="/data/local/tmp/deng_door_$$.apk" out
   out=$(root "cp '$D/signed.apk' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
   rm -f "$D/in.apk" "$D/out.apk" "$D/signed.apk"
-  if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; dlog "${pkg##*.}: ✓ injected clone installed"; echo injected; return 0; fi
+  if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; door_grant "$pkg"; dlog "${pkg##*.}: ✓ injected clone installed (+ all-files access granted)"; echo injected; return 0; fi
   dlog "${pkg##*.}: install failed — $(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)"; echo 'install failed'; return 1
 }
 
