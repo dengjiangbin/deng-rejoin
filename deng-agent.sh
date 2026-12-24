@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-11"
-AGENT_LABEL="v0.10.6"
+AGENT_VERSION="2026.12.25-12"
+AGENT_LABEL="v0.10.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -306,9 +306,25 @@ clone_signed(){ # true only if this clone is NATIVELY logged in — the app deci
   [ -n "$un" ] && r=true
   SIGNED_V[$p]=$r; SIGNED_T[$p]=$nowt; echo "$r"
 }
+# Optimize Device + RAM Protection. Two modes via cfg RAMX (1 = extreme, default; 0 = normal):
+#   normal  — animations off, kill cached background apps; clones pinned at oom_score_adj -800 (strongly protected, but the
+#             system can still reclaim in a true emergency). Keeps the phone healthy.
+#   extreme — all of the above, plus drop the page cache on Start to free RAM, and pin clones at -1000 (the kernel kills
+#             everything else before a clone). Max clones-alive for a dedicated farming phone; tighter on the system.
+# Lynx is non-root and can only hint (onTrimMemory/importance) — we set oom directly, so our protection is real, not a wish.
+optimize_device(){ local x; x=$(cfg_num RAMX 1)
+  root "settings put global window_animation_scale 0 2>/dev/null; settings put global transition_animation_scale 0 2>/dev/null; settings put global animator_duration_scale 0 2>/dev/null; am kill-all 2>/dev/null; $([ "$x" = 1 ] && echo 'sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null;') true" >/dev/null 2>&1; }
+ram_protect_all(){ local now p pid oom stamp="$BASE/.ramprot"; now=$(date +%s)
+  [ -f "$stamp" ] && [ $((now - $(cat "$stamp" 2>/dev/null || echo 0))) -lt 60 ] && return 0
+  printf '%s' "$now" > "$stamp" 2>/dev/null
+  [ "$(cfg_num RAMX 1)" = 1 ] && oom=-1000 || oom=-800
+  for p in "${APPS[@]}"; do nolua "$p" && continue
+    for pid in $(root "pidof '$p'" 2>/dev/null); do [[ "$pid" =~ ^[0-9]+$ ]] && root "echo $oom > /proc/$pid/oom_score_adj 2>/dev/null; true" >/dev/null 2>&1; done
+  done; }
 probe_status(){
   local hl=''
   load_apps; exec_map
+  ram_protect_all   # keep the clones safe from the low-memory killer; self-throttles, so calling it each heartbeat is fine
   local total=${#APPS[@]} run=0 list='' now pkg r mt w x y st age raw ui oom kb of ot ps idl
   # when the phone last started: a clone whose last sign of life is older than that was never opened since,
   # even if Android started its process in the background after the reboot
@@ -1454,6 +1470,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  ) >/dev/null 2>&1 &
                fi
                load_apps; exec_map
+               optimize_device   # free RAM/CPU for the clones (animations off + kill cached background apps) on every Start
                start_busy && start_cut   # a Start already opening clones in the background: cut it, this press starts fresh
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
                # the key is re-checked with one clone. For 2 min every other Delta clone is held even if it was in game a
