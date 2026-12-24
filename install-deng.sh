@@ -33,9 +33,10 @@ step(){
   "$@" >/dev/null 2>&1 &
   local pid=$! start=$SECONDS i=0 sp='|/-\'
   [ -t 1 ] && printf '\033[?25l'
-  while kill -0 "$pid" 2>/dev/null; do
+  exec 9<> <(:) 2>/dev/null   # a bash-builtin delay source: 'pkg upgrade' swaps coreutils mid-run, so the external
+  while kill -0 "$pid" 2>/dev/null; do   # 'sleep' briefly vanishes and spammed "sleep: No such file or directory"
     printf '\r  %s%s%s %-30s %ss ' "$Y" "${sp:i++%4:1}" "$Z" "$label" "$((SECONDS-start))"
-    sleep 0.2
+    read -rt 0.2 -u 9 _ 2>/dev/null || sleep 0.2 2>/dev/null || :
   done
   wait "$pid"; local rc=$?
   if [ "$rc" = 0 ]; then printf '\r  %s✓%s %-30s %s%ss%s   \n' "$G" "$Z" "$label" "$D" "$((SECONDS-start))" "$Z"
