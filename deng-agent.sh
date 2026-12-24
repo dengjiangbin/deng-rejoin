@@ -1268,6 +1268,55 @@ ui_reconnect(){
 # test input for the two above: a cookie/pkg straight from the command line, or @file to avoid pasting a long cookie
 _arg_or_file(){ case "$1" in @*) cat "${1#@}" 2>/dev/null;; *) printf '%s' "$1";; esac; }
 
+# #1b Auto cookie sign-in: find every signed-out clone on this phone and sign each into a DIFFERENT banked account
+# (one account per clone — two clones on one account trip Roblox error 276). This is the "search empty package, then
+# go in there" flow: clone_signed finds the empty ones, the account bank fills them. Reuses cookie_restore per clone.
+cookie_restore_auto(){
+  load_apps 2>/dev/null; exec_map 2>/dev/null
+  [ ${#APPS[@]} -gt 0 ] || { echo 'no clones on this phone'; return 1; }
+  local p empties=()
+  for p in "${APPS[@]}"; do is_clone "$p" || continue; SIGNED_T[$p]=0; [ "$(clone_signed "$p")" = true ] || empties+=("$p"); done
+  [ ${#empties[@]} -gt 0 ] || { echo 'every clone is already signed in — nothing to fill'; return 0; }
+  api GET /api/device/cookies; [ "$HTTP" = 200 ] || { echo 'could not read the account bank'; return 1; }
+  local n; n=$(jq -r '.cookies | length' <<<"$RESP" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || { echo 'account bank is empty'; return 1; }
+  echo "${#empties[@]} empty clone(s), $n account(s) in the bank"
+  local i=0 ok=0 cid ck
+  for p in "${empties[@]}"; do
+    [ "$i" -lt "$n" ] || { echo "${p##*.}: no account left in the bank"; continue; }
+    cid=$(jq -r ".cookies[$i].id" <<<"$RESP" 2>/dev/null); ck=$(jq -r ".cookies[$i].cookie" <<<"$RESP" 2>/dev/null); i=$((i+1))
+    { [ -n "$ck" ] && [ "$ck" != null ]; } || { echo "${p##*.}: bank entry $cid has no cookie"; continue; }
+    echo "— ${p##*.} <- account #$cid"
+    cookie_restore "$p" "$ck" && ok=$((ok+1))
+  done
+  # shortcut: distinct-within-this-run only; the lasting clone<->account map (so a clone keeps its account across
+  # runs, like a non-root rival's account provider) belongs on the server and is wired once the method is proven.
+  echo "auto sign-in: signed in $ok of ${#empties[@]} empty clone(s)"
+}
+
+# #4 Freeform-window technique (their windowing trick, done with root). Launch a clone into an OS freeform window and
+# place it at a rect with the window manager, instead of the clone framework's own shared_prefs bounds. Works on any
+# clone and on Android 12, where the framework's own multi-window often misbehaves. Root only turns the knobs on and
+# resizes the task — the TECHNIQUE is the freeform launch, not the root. rect = "left top right bottom" (px), optional.
+freeform_taskid(){ # pkg -> the running task id of this clone (best-effort across ROMs)
+  root "dumpsys activity activities 2>/dev/null" 2>/dev/null | tr -d '\r' \
+    | grep -iE "Task\{|taskId=|packageName=$1|baseActivity=ComponentInfo\{$1/|$1/" \
+    | grep -iB2 "$1" | grep -oE 'taskId=[0-9]+|#[0-9]+' | grep -oE '[0-9]+' | head -1; }
+freeform_open(){
+  local pkg="$1" rect="$2"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
+  is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
+  # make the device honour freeform + resizable windows (the same thing the rival relies on the ROM already having)
+  root "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1; true" >/dev/null 2>&1
+  local act; act=$(root "cmd package resolve-activity --brief '$pkg' 2>/dev/null | tail -1" 2>/dev/null | tr -d '\r')
+  if [[ "$act" == */* ]]; then root "am start --windowingMode 5 -n '$act'" >/dev/null 2>&1
+  else root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; fi
+  local i tid=''
+  for i in $(seq 1 15); do root "pidof '$pkg'" >/dev/null 2>&1 && { tid=$(freeform_taskid "$pkg"); [ -n "$tid" ] && break; }; sleep 1; done
+  [ -n "$tid" ] || { echo "${pkg##*.}: launched, but could not read its task id to place it (ROM dumpsys format?)"; return 1; }
+  root "am task $tid resize 5 2>/dev/null; true" >/dev/null 2>&1    # ensure the task is in freeform before resizing
+  if [ -n "$rect" ]; then root "am task $tid resize $rect" >/dev/null 2>&1 || root "wm task-resize $tid $rect" >/dev/null 2>&1; fi
+  echo "${pkg##*.}: freeform window (task $tid)${rect:+ at [$rect]}"
+}
+
 run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
   case "$action" in
@@ -1387,6 +1436,8 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                [ -n "$rck" ] || { echo 'cookie not found'; return 1; }
                cookie_restore "$rpkg" "$rck"; return $?;;
     ui_rejoin_clone) ui_reconnect "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;   # EXPERIMENTAL, website does not send this yet
+    cookie_restore_auto) cookie_restore_auto; return $?;;                            # EXPERIMENTAL, website does not send this yet
+    freeform_open) local fpkg frect; fpkg=$(jq -r '.pkg // empty' <<<"$pl"); frect=$(jq -r '.rect // empty' <<<"$pl"); freeform_open "$fpkg" "$frect"; return $?;;   # EXPERIMENTAL
     delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     install_apk) ( apk_job "$pl" ) >/dev/null 2>&1 & echo 'install started'; return 0;;
     start_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
@@ -2729,6 +2780,8 @@ main(){
   case "${1:-}" in
     --restore)  load_conf 2>/dev/null; load_apps 2>/dev/null; exec_map 2>/dev/null; cookie_restore "$2" "$(_arg_or_file "$3")"; exit $?;;
     --uirejoin) load_conf 2>/dev/null; load_apps 2>/dev/null; exec_map 2>/dev/null; ui_reconnect "$2"; exit $?;;
+    --restore-auto) load_conf 2>/dev/null; cookie_restore_auto; exit $?;;
+    --freeform) load_conf 2>/dev/null; load_apps 2>/dev/null; exec_map 2>/dev/null; freeform_open "$2" "${3:+$3 $4 $5 $6}"; exit $?;;
   esac
   load_conf
   SERVER=$(launcher_server)          # always the same server as `start deng`
