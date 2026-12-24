@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-21"
-AGENT_LABEL="v1.0.1"
+AGENT_VERSION="2026.12.25-22"
+AGENT_LABEL="v1.0.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1429,6 +1429,9 @@ door_bake(){
   [ ${#APPS[@]} -gt 0 ] || load_apps 2>/dev/null   # reuse the already-loaded set when called from Start/Rejoin
   local list=(); if [ ${#PICKED[@]} -gt 0 ]; then list=("${PICKED[@]}"); else list=("${APPS[@]}"); fi
   [ ${#list[@]} -gt 0 ] || { echo 'no packages to bake'; return 0; }
+  # cleanup: once a selected package is a finished door clone (AppCloner installed the signed version with the door),
+  # its baked APK in Download has done its job — delete it so only the finished product is left behind.
+  local cp; for cp in "${list[@]}"; do door_injected "$cp" && root "rm -f '/storage/emulated/0/Download/${cp##*.}-door.apk'" >/dev/null 2>&1; done
   # anything non-baked and not already prepared?
   local p dest need=0
   for p in "${list[@]}"; do door_injected "$p" && continue; dest="/storage/emulated/0/Download/${p##*.}-door.apk"; root "[ -e '$dest' ]" 2>/dev/null && continue; need=1; break; done
