@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-20"
-AGENT_LABEL="v1.0.0"
+AGENT_VERSION="2026.12.25-21"
+AGENT_LABEL="v1.0.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -313,9 +313,13 @@ clone_signed(){ # true only if this clone is NATIVELY logged in — the app deci
 #             everything else before a clone). Max clones-alive for a dedicated farming phone; tighter on the system.
 # Lynx is non-root and can only hint (onTrimMemory/importance) — we set oom directly, so our protection is real, not a wish.
 optimize_device(){ local x; x=$(cfg_num RAMX 1)
-  # NOTE: no 'am kill-all' — on a farm phone that kills the clones themselves (they sit in the background). Freeing RAM
-  # is the low-memory killer's job, and ram_protect_all already pins the clones so it never touches them.
-  root "settings put global window_animation_scale 0 2>/dev/null; settings put global transition_animation_scale 0 2>/dev/null; settings put global animator_duration_scale 0 2>/dev/null; $([ "$x" = 1 ] && echo 'sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null;') true" >/dev/null 2>&1; }
+  # Kill background apps to free RAM, but SPARE Termux and the selected clones (plain 'am kill-all' kills the clones too,
+  # since they sit in the background). We only touch third-party apps (pm -3), never system services.
+  local p keep=" com.termux "
+  for p in "${APPS[@]}" "${PICKED[@]}"; do [ -n "$p" ] && keep+="$p "; done
+  root "settings put global window_animation_scale 0 2>/dev/null; settings put global transition_animation_scale 0 2>/dev/null; settings put global animator_duration_scale 0 2>/dev/null
+        for p in \$(cmd package list packages -3 2>/dev/null | sed 's/^package://'); do case \"$keep\" in *\" \$p \"*) continue;; esac; pidof \"\$p\" >/dev/null 2>&1 && am kill \"\$p\" 2>/dev/null; done
+        $([ "$x" = 1 ] && echo 'sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null;') true" >/dev/null 2>&1; }
 ram_protect_all(){ local now p pid oom stamp="$BASE/.ramprot"; now=$(date +%s)
   [ -f "$stamp" ] && [ $((now - $(cat "$stamp" 2>/dev/null || echo 0))) -lt 60 ] && return 0
   printf '%s' "$now" > "$stamp" 2>/dev/null
