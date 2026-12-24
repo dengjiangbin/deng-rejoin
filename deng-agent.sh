@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-7"
-AGENT_LABEL="v0.10.2"
+AGENT_VERSION="2026.12.25-8"
+AGENT_LABEL="v0.10.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -597,6 +597,18 @@ raise_others(){ local p list=''; for p in "${APPS[@]}"; do [ "$p" = "${1:-}" ] &
   [ -n "$list" ] && root "for p in $list; do i=\$(pidof \$p 2>/dev/null | cut -d' ' -f1); [ -n \"\$i\" ] || continue; a=\$(cat /proc/\$i/oom_score_adj 2>/dev/null || echo 0); k=\$(sed -n 's/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p' /proc/\$i/status 2>/dev/null); [ \"\$a\" -ge 900 ] && [ \"\${k:-0}\" -lt 256000 ] && continue; monkey -p \$p -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; done" >/dev/null 2>&1; return 0; }
 # The heartbeat script is installed by the Termux tool; ask it to (re)install it in every clone (Delta and Arceus X),
 # so it does not depend on which Start was pressed. Only tools that know --hb-sync (caps hbsync:1) are asked.
+# Fresh clone has no executor folder yet, so the tool's folder scan can't place the heartbeat Lua before first launch.
+# We already know the type from the APK (exec_fingerprint), so create the right Autoexec folder now — shared Arceus X,
+# or the per-clone Delta folder. It's shared storage (/sdcard), so a plain root mkdir is enough for the clone + tool to
+# read it, and --hb-sync (right after) then drops code616_hb.lua in place for run #1. Only creates what's missing.
+exec_prep_one(){
+  local p="${1:-}" t; [ -n "$p" ] || return 0; nolua "$p" && return 0
+  t=$(exec_fingerprint "$p" 2>/dev/null)
+  case "$t" in
+    arceus) root "[ -e '/storage/emulated/0/Arceus X' ] || mkdir -p '/storage/emulated/0/Arceus X/Autoexec'" >/dev/null 2>&1 ;;
+    delta)  root "[ -e '$EXT_ROOT/$p/files/gloop/external/Autoexecute' ] || mkdir -p '$EXT_ROOT/$p/files/gloop/external/Autoexecute'" >/dev/null 2>&1 ;;
+  esac
+}
 hb_install(){ [ -f "$TOOL" ] || return 0
   # disconnect detection off: the low memory script is still installed, once per tool version
   if [ "$(cfg_num HB 1)" != 1 ]; then local l; l=$(cksum < "$TOOL" 2>/dev/null)
@@ -604,6 +616,7 @@ hb_install(){ [ -f "$TOOL" ] || return 0
   local s; s=$(cksum < "$TOOL" 2>/dev/null)
   if [ "$s" != "${HBC_SUM:-}" ]; then HBC_SUM=$s; HBC_OK=0; timeout 15 bash "$TOOL" --caps </dev/null 2>/dev/null | grep -q '^hbsync:1' && HBC_OK=1; fi
   [ "$HBC_OK" = 1 ] || return 0
+  exec_prep_one "${1:-}"   # make sure a fresh clone's executor folder exists (from its APK type) before the sync below
   # The full re-sync decrypts the tool and rewrites every clone's scripts: seconds on a busy phone, before EVERY launch.
   # Skip it when the tool, the settings that shape those scripts and the clone list are unchanged since a sync under
   # 10 min ago and this clone's heartbeat script is really there. State lives in a file (callers run in subshells).
