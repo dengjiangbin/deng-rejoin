@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-6"
-AGENT_LABEL="v0.10.1"
+AGENT_VERSION="2026.12.25-7"
+AGENT_LABEL="v0.10.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -410,7 +410,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
       for ((hi=0; hi+1<${#hv[@]}; hi+=2)); do case "${hv[hi]}" in j) sj=${hv[hi+1]};; n) sn=${hv[hi+1]};; m) sm=${hv[hi+1]};; s) ss=${hv[hi+1]};; esac; done
       [[ "$sj" =~ ^[A-Fa-f0-9-]{8,64}$ ]] || sj=''; [[ "$sn" =~ ^[0-9]{1,4}$ ]] || sn=''; [[ "$sm" =~ ^[0-9]{1,4}$ ]] || sm=''; [[ "$ss" =~ ^[01]$ ]] || ss=''
     fi
-    local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="$SD_NAME"; exr=delta;; arceus) exn="$ARX_NAME";; esac
+    local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="${SD_NAME:-Delta}"; exr=delta;; arceus) exn="${ARX_NAME:-Arceus X}";; esac
     nolua "$pkg" && exn='Roblox'   # the plain Roblox app: watched by its app only   # name on the sticker (the real executor); shared Delta reports as delta
     hl+="$pkg $st $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
     list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed} + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end)')','
@@ -782,10 +782,30 @@ for pu in $PAIRS; do p=${pu%%:*}; u=${pu#*:}; e="$EXT/$p/files/gloop/external"
 done'
 declare -A EXE=()
 user_of(){ local u="${RBX[$1]:-}"; [ -n "$u" ] || u=$(awk -v p="$1" '$1==p{print $2; exit}' "${C616_CFG%/*}/rbx_users" 2>/dev/null); printf '%s' "$u"; }
+# Read the installed clone APK to tell the executor TYPE (arceus / delta) from what is baked in — works before any
+# /sdcard folder exists, so the card never shows the wrong type or "none". Delta ships libhydrogen.so; Arceus X ships
+# ArceusX/ArceusOverlay classes. Cached per package (cleared when door_inject reinstalls). It cannot tell shared vs
+# separate — that is a runtime/folder fact (sdelta vs delta, or per-clone Arceus folders), refined by the folder scan.
+exec_fingerprint(){
+  local pkg="$1" ef="$BASE/exec/$pkg.type" ap t
+  [ -s "$ef" ] && { cat "$ef"; return 0; }
+  mkdir -p "$BASE/exec" 2>/dev/null
+  ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1); [ -n "$ap" ] || { echo ''; return 1; }
+  root "cp '$ap' '$BASE/exec/_t.apk' 2>/dev/null; chmod 644 '$BASE/exec/_t.apk' 2>/dev/null; true" >/dev/null 2>&1
+  [ -s "$BASE/exec/_t.apk" ] || { echo ''; return 1; }
+  if unzip -l "$BASE/exec/_t.apk" 2>/dev/null | grep -qiE 'lib/.*/libhydrogen\.so'; then t=delta
+  elif unzip -p "$BASE/exec/_t.apk" 'classes*.dex' 2>/dev/null | grep -qaE 'ArceusX|ArceusOverlay|getArceusFolder'; then t=arceus
+  elif unzip -p "$BASE/exec/_t.apk" 'classes*.dex' 2>/dev/null | grep -qaE 'Hydrogen|DeltaExecutor|deltaexploits'; then t=delta
+  else t=''; fi
+  rm -f "$BASE/exec/_t.apk"
+  printf '%s' "$t" > "$ef"; echo "$t"
+}
 exec_map(){ local raw p e u pairs=''; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx; resolve_sd
   for p in "${APPS[@]}"; do u=$(user_of "$p"); [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] || u=-; pairs+="$p:$u "; done
   raw=$(root "SD='$SD_DIR'; SDON=$SD_ON; AX='${ARX_LIST:-$ARX_DIR}'; EXT='$EXT_ROOT'; PAIRS='$pairs'; REM='$(exe_rem)'; $EXEC_RS" 2>/dev/null)
-  local s h=''; while read -r p e s; do [ -n "$p" ] || continue; nolua "$p" && { EXE[$p]=''; continue; }; EXE[$p]=$e; [ "$s" = h ] && h+="$p:$e "; done <<< "$raw"; exe_rem_save $h; }
+  local s h=''; while read -r p e s; do [ -n "$p" ] || continue; nolua "$p" && { EXE[$p]=''; continue; }; EXE[$p]=$e; [ "$s" = h ] && h+="$p:$e "; done <<< "$raw"; exe_rem_save $h
+  # folder scan found no executor for a clone → read its APK to get at least the TYPE, so the card shows Arceus/Delta, not "none"
+  local fp; for p in "${APPS[@]}"; do nolua "$p" && continue; [ -n "${EXE[$p]:-}" ] && continue; fp=$(exec_fingerprint "$p" 2>/dev/null); [ -n "$fp" ] && EXE[$p]="$fp"; done; }
 script_dirs(){ # prints every script folder: one per own-folder Delta clone, the shared Delta folder once, the shared Arceus X folder once
   exec_map
   local p ext dir owner arx=0 sdl=0
@@ -1322,7 +1342,7 @@ door_inject(){
   local t="/data/local/tmp/deng_door_$$.apk" out
   out=$(root "cp '$D/signed.apk' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
   rm -f "$D/in.apk" "$D/out.apk" "$D/signed.apk"
-  if grep -q '^Success' <<<"$out"; then dlog "${pkg##*.}: ✓ injected clone installed"; echo injected; return 0; fi
+  if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" 2>/dev/null; dlog "${pkg##*.}: ✓ injected clone installed"; echo injected; return 0; fi
   dlog "${pkg##*.}: install failed — $(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)"; echo 'install failed'; return 1
 }
 
