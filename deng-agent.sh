@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-8"
-AGENT_LABEL="v0.10.3"
+AGENT_VERSION="2026.12.25-9"
+AGENT_LABEL="v0.10.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -602,10 +602,11 @@ raise_others(){ local p list=''; for p in "${APPS[@]}"; do [ "$p" = "${1:-}" ] &
 # or the per-clone Delta folder. It's shared storage (/sdcard), so a plain root mkdir is enough for the clone + tool to
 # read it, and --hb-sync (right after) then drops code616_hb.lua in place for run #1. Only creates what's missing.
 exec_prep_one(){
-  local p="${1:-}" t; [ -n "$p" ] || return 0; nolua "$p" && return 0
-  t=$(exec_fingerprint "$p" 2>/dev/null)
+  local p="${1:-}" t st base; [ -n "$p" ] || return 0; nolua "$p" && return 0
+  t=$(exec_fingerprint "$p" 2>/dev/null); [ -n "$t" ] || return 0
+  st=$(exec_storage "$p" 2>/dev/null); case "$st" in sep:*) base="/storage/emulated/0/${st#sep:}";; *) base="/storage/emulated/0";; esac
   case "$t" in
-    arceus) root "[ -e '/storage/emulated/0/Arceus X' ] || mkdir -p '/storage/emulated/0/Arceus X/Autoexec'" >/dev/null 2>&1 ;;
+    arceus) root "[ -e '$base/Arceus X' ] || mkdir -p '$base/Arceus X/Autoexec'" >/dev/null 2>&1 ;;   # shared /sdcard/Arceus X, or isolated /sdcard/<name>/Arceus X
     delta)  root "[ -e '$EXT_ROOT/$p/files/gloop/external/Autoexecute' ] || mkdir -p '$EXT_ROOT/$p/files/gloop/external/Autoexecute'" >/dev/null 2>&1 ;;
   esac
 }
@@ -795,24 +796,31 @@ for pu in $PAIRS; do p=${pu%%:*}; u=${pu#*:}; e="$EXT/$p/files/gloop/external"
 done'
 declare -A EXE=()
 user_of(){ local u="${RBX[$1]:-}"; [ -n "$u" ] || u=$(awk -v p="$1" '$1==p{print $2; exit}' "${C616_CFG%/*}/rbx_users" 2>/dev/null); printf '%s' "$u"; }
-# Read the installed clone APK to tell the executor TYPE (arceus / delta) from what is baked in — works before any
-# /sdcard folder exists, so the card never shows the wrong type or "none". Delta ships libhydrogen.so; Arceus X ships
-# ArceusX/ArceusOverlay classes. Cached per package (cleared when door_inject reinstalls). It cannot tell shared vs
-# separate — that is a runtime/folder fact (sdelta vs delta, or per-clone Arceus folders), refined by the folder scan.
-exec_fingerprint(){
-  local pkg="$1" ef="$BASE/exec/$pkg.type" ap t
-  [ -s "$ef" ] && { cat "$ef"; return 0; }
+# Read the installed clone APK ONCE to learn two things the folder scan can't know before first launch:
+#  (a) executor TYPE baked in — Delta ships libhydrogen.so; Arceus X ships ArceusX/ArceusOverlay classes.
+#  (b) external storage SHARED vs per-clone ISOLATED — appcloner seeds externalStorageEncapsulationName with a 50-slash
+#      placeholder; left all-slashes = sandbox OFF = SHARED /sdcard; patched with a name = isolated to /sdcard/<name>,
+#      and that name is the real base the clone sees. So we know the exact executor folder path before the clone runs.
+# Both cached per package (cleared when door_inject reinstalls). Heavy once (reads the APK), then cached.
+exec_probe(){
+  local pkg="$1" ef="$BASE/exec/$pkg.type" sf="$BASE/exec/$pkg.store" ap dump t run name
   mkdir -p "$BASE/exec" 2>/dev/null
-  ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1); [ -n "$ap" ] || { echo ''; return 1; }
+  ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1); [ -n "$ap" ] || return 1
   root "cp '$ap' '$BASE/exec/_t.apk' 2>/dev/null; chmod 644 '$BASE/exec/_t.apk' 2>/dev/null; true" >/dev/null 2>&1
-  [ -s "$BASE/exec/_t.apk" ] || { echo ''; return 1; }
+  [ -s "$BASE/exec/_t.apk" ] || return 1
+  dump="$BASE/exec/_t.str"; unzip -p "$BASE/exec/_t.apk" 'classes*.dex' 2>/dev/null | strings -a > "$dump" 2>/dev/null
   if unzip -l "$BASE/exec/_t.apk" 2>/dev/null | grep -qiE 'lib/.*/libhydrogen\.so'; then t=delta
-  elif unzip -p "$BASE/exec/_t.apk" 'classes*.dex' 2>/dev/null | grep -qaE 'ArceusX|ArceusOverlay|getArceusFolder'; then t=arceus
-  elif unzip -p "$BASE/exec/_t.apk" 'classes*.dex' 2>/dev/null | grep -qaE 'Hydrogen|DeltaExecutor|deltaexploits'; then t=delta
+  elif grep -qaE 'ArceusX|ArceusOverlay|getArceusFolder' "$dump"; then t=arceus
+  elif grep -qaE 'Hydrogen|DeltaExecutor|deltaexploits' "$dump"; then t=delta
   else t=''; fi
-  rm -f "$BASE/exec/_t.apk"
-  printf '%s' "$t" > "$ef"; echo "$t"
+  run=$(grep -oaE '/{30,}[A-Za-z0-9_. -]*' "$dump" 2>/dev/null | head -1); name=$(printf '%s' "$run" | sed 's#^/*##')
+  rm -f "$BASE/exec/_t.apk" "$dump"
+  printf '%s' "$t" > "$ef"
+  if [ -n "$name" ]; then printf 'sep:%s' "$name" > "$sf"; else printf 'shared' > "$sf"; fi
+  return 0
 }
+exec_fingerprint(){ local ef="$BASE/exec/$1.type"; [ -s "$ef" ] || exec_probe "$1" >/dev/null 2>&1; cat "$ef" 2>/dev/null; }
+exec_storage(){ local sf="$BASE/exec/$1.store"; [ -s "$sf" ] || exec_probe "$1" >/dev/null 2>&1; cat "$sf" 2>/dev/null; }
 exec_map(){ local raw p e u pairs=''; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx; resolve_sd
   for p in "${APPS[@]}"; do u=$(user_of "$p"); [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] || u=-; pairs+="$p:$u "; done
   raw=$(root "SD='$SD_DIR'; SDON=$SD_ON; AX='${ARX_LIST:-$ARX_DIR}'; EXT='$EXT_ROOT'; PAIRS='$pairs'; REM='$(exe_rem)'; $EXEC_RS" 2>/dev/null)
@@ -1355,7 +1363,7 @@ door_inject(){
   local t="/data/local/tmp/deng_door_$$.apk" out
   out=$(root "cp '$D/signed.apk' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
   rm -f "$D/in.apk" "$D/out.apk" "$D/signed.apk"
-  if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" 2>/dev/null; dlog "${pkg##*.}: ✓ injected clone installed"; echo injected; return 0; fi
+  if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; dlog "${pkg##*.}: ✓ injected clone installed"; echo injected; return 0; fi
   dlog "${pkg##*.}: install failed — $(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)"; echo 'install failed'; return 1
 }
 
