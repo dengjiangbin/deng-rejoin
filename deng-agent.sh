@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-5"
-AGENT_LABEL="v0.10.0"
+AGENT_VERSION="2026.12.25-6"
+AGENT_LABEL="v0.10.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1311,9 +1311,13 @@ door_inject(){
   [ -s "$D/in.apk" ] || { dlog "${pkg##*.}: apk pull failed"; echo fail; return 1; }
   python3 "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$pkg" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
   [ -s "$D/out.apk" ] || { dlog "${pkg##*.}: injected apk missing"; echo fail; return 1; }
-  [ -f "$D/deng.jks" ] || keytool -genkeypair -keystore "$D/deng.jks" -storepass deng -keypass deng -alias deng -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=DENG' >>"$BASE/agent.log" 2>&1
+  if [ ! -f "$D/deng.jks" ]; then
+    keytool -genkeypair -keystore "$D/deng.jks" -storepass dengrejoin -keypass dengrejoin -alias deng -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=DENG' >>"$BASE/agent.log" 2>&1
+    [ -f "$D/deng.jks" ] || { dlog "${pkg##*.}: keytool could not create the keystore"; echo fail; return 1; }
+  fi
   rm -f "$D/signed.apk"
-  apksigner sign --ks "$D/deng.jks" --ks-pass pass:deng --key-pass pass:deng --out "$D/signed.apk" "$D/out.apk" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: apksigner failed"; echo fail; return 1; }
+  apksigner sign --ks "$D/deng.jks" --ks-pass pass:dengrejoin --key-pass pass:dengrejoin --out "$D/signed.apk" "$D/out.apk" >>"$BASE/agent.log" 2>&1
+  [ -s "$D/signed.apk" ] || { dlog "${pkg##*.}: apksigner failed"; echo fail; return 1; }
   root "pm uninstall '$pkg'" >/dev/null 2>&1
   local t="/data/local/tmp/deng_door_$$.apk" out
   out=$(root "cp '$D/signed.apk' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
