@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-51"
-AGENT_LABEL="v1.3.1"
+AGENT_VERSION="2026.12.25-52"
+AGENT_LABEL="v1.3.2"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1836,19 +1836,37 @@ float_place(){ local p="$1" idx="${2:-0}" n="${3:-1}" i tid rect sz w h bounds a
   flog "${p##*.}: done"; }
 # Watcher: once per clone launch, float every running clone when FLOAT is on. Tracks the pid so a clone is floated once and a
 # window the member moved by hand is left alone; clears the marks (and does nothing) when Floating is off.
-float_sync(){ local st="$1" p pid last idx n; declare -a all
-  if ! float_on; then [ -d "$FLOATED" ] && rm -f "$FLOATED"/* 2>/dev/null; return 0; fi
-  mkdir -p "$FLOATED"
-  # stable tiling order: every clone DENG runs (pk.all), so a clone always lands in the SAME tile no matter how many are up
-  mapfile -t all < <(jq -r '(.pk.all // [])[]?' <<<"$st" 2>/dev/null)
-  [ "${#all[@]}" -ge 1 ] || mapfile -t all < <(jq -r '.list[]?|select(.running==true)|.pkg' <<<"$st" 2>/dev/null)
-  n=${#all[@]}; [ "$n" -ge 1 ] || return 0
-  for idx in "${!all[@]}"; do p="${all[$idx]}"
-    pid=$(root "pidof '$p'" 2>/dev/null | cut -d' ' -f1); [ -n "$pid" ] || { rm -f "$FLOATED/$p" 2>/dev/null; continue; }
-    last=$(cat "$FLOATED/$p" 2>/dev/null); [ "$last" = "$pid" ] && continue   # already floated this launch
-    printf '%s' "$pid" > "$FLOATED/$p"; ( float_place "$p" "$idx" "$n" ) >/dev/null 2>&1 &
-  done
-}
+# ---- Lynx-style mirror (step 2): each clone in its own always-on-top overlay window, backed by a trusted virtual display
+# (Mirror app_process helper, root). This is the path that works where OS freeform is refused (this cloud phone) and the
+# clones carry no AppCloner floating layer. Every step lands in the Log with a [mirror]/[DENGMIRROR] tag. ----
+MIRROR_PID="$BASE/.mirror.pid"
+mirror_running(){ local pid; pid=$(cat "$MIRROR_PID" 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }
+mirror_stop(){ local pid; pid=$(cat "$MIRROR_PID" 2>/dev/null); [ -n "$pid" ] && kill "$pid" 2>/dev/null; root "pkill -f com.deng.rejoin.Mirror" 2>/dev/null; rm -f "$MIRROR_PID" 2>/dev/null; }
+mirror_start(){ local st="$1" pkgs cols sz w h
+  command -v app_process >/dev/null 2>&1 || { flog "mirror: app_process missing on this ROM"; return 1; }
+  curl -fsSL -m 120 "$DOOR_RAW/tools/float-probe.jar" -o "$BASE/float-probe.jar" 2>/dev/null || { flog "mirror: jar fetch failed"; return 1; }
+  pkgs=$(jq -r '[.list[]?|select(.running==true)|.pkg]|join(",")' <<<"$st" 2>/dev/null)
+  [ -n "$pkgs" ] || { flog "mirror: no running clone to show yet"; return 1; }
+  cols=$(cfg_num COLS 0); [ "$cols" -ge 1 ] 2>/dev/null || cols=2
+  sz=$(root 'wm size' 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${sz%x*}; h=${sz#*x}
+  [[ "$w" =~ ^[0-9]+$ ]] || w=720; [[ "$h" =~ ^[0-9]+$ ]] || h=1280
+  mirror_stop
+  flog "mirror: starting — clones=[$pkgs] cols=$cols screen=${w}x${h}"
+  { printf '[%s] [mirror] start clones=[%s] cols=%s screen=%sx%s\n' "$(date '+%m-%d %H:%M:%S')" "$pkgs" "$cols" "$w" "$h"
+    root "CLASSPATH='$BASE/float-probe.jar' app_process /system/bin com.deng.rejoin.Mirror '$pkgs' '$cols' '$w' '$h'" 2>&1 | sed 's/^/    /'
+    printf '[%s] [mirror] helper exited\n' "$(date '+%m-%d %H:%M:%S')"
+  } >> "$BASE/agent.log" 2>&1 &
+  echo $! > "$MIRROR_PID"; }
+# Watcher: when Floating is on, keep one mirror running for the current set of running clones — restart it only if that set
+# changed or the helper died. When Floating is off, stop it. (Replaces the old freeform resize this ROM refused.)
+float_sync(){ local st="$1" pkgs last
+  if ! float_on; then mirror_stop; [ -d "$FLOATED" ] && rm -f "$FLOATED"/* 2>/dev/null; return 0; fi
+  pkgs=$(jq -r '[.list[]?|select(.running==true)|.pkg]|sort|join(",")' <<<"$st" 2>/dev/null)
+  [ -n "$pkgs" ] || return 0
+  mkdir -p "$FLOATED"; last=$(cat "$FLOATED/.set" 2>/dev/null)
+  mirror_running && [ "$last" = "$pkgs" ] && return 0   # already mirroring this exact set
+  printf '%s' "$pkgs" > "$FLOATED/.set"
+  mirror_start "$st"; }
 
 run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
@@ -1883,9 +1901,6 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # launches (no-op once every clone is current). Held clones are left alone. Synchronous on purpose — the
                # rebuilt clones must be in place before the launch + auto-sign-in below.
                for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; is_clone "$p" && door_refresh "$p"; done
-               # DENG Rejoin floating — one-shot capability probe, 90s after the first Start on this version, backgrounded
-               # so it never holds up the launch. Writes its result to the Log; self-heals (the monitor rejoins the clone).
-               [ -f "$BASE/.floatprobe.done" ] || { touch "$BASE/.floatprobe.done" 2>/dev/null; ( sleep 90; float_probe "" ) >/dev/null 2>&1 & }
                optimize_device   # free RAM/CPU for the clones (animations off + kill cached background apps) on every Start
                start_busy && start_cut   # a Start already opening clones in the background: cut it, this press starts fresh
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
