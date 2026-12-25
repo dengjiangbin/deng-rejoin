@@ -36,18 +36,22 @@ def patch_manifest(raw, pkg):
     scount, sstyle, flags, strStart, styStart = struct.unpack('<IIIII', raw[sp_off+8:sp_off+28])
     if sstyle != 0:
         raise SystemExit("manifest has styles — unsupported")
-    if not (flags & 0x100):
-        raise SystemExit("string pool is UTF-16 — unsupported")
+    utf8 = bool(flags & 0x100)   # UTF8_FLAG: set → UTF-8 strings, clear → UTF-16LE strings (both supported)
     offs = list(struct.unpack('<%dI' % scount, raw[sp_off+28:sp_off+28+4*scount]))
     data_region = raw[sp_off+strStart:sp_off+sp_size]
 
     def read_str(i):
         p = offs[i]
-        n16 = data_region[p]; q = p + 1
-        if n16 & 0x80: n16 = ((n16 & 0x7f) << 8) | data_region[q]; q += 1
-        n8 = data_region[q]; q += 1
-        if n8 & 0x80: n8 = ((n8 & 0x7f) << 8) | data_region[q]; q += 1
-        return data_region[q:q+n8].decode('utf-8', 'replace')
+        if utf8:
+            n16 = data_region[p]; q = p + 1
+            if n16 & 0x80: n16 = ((n16 & 0x7f) << 8) | data_region[q]; q += 1
+            n8 = data_region[q]; q += 1
+            if n8 & 0x80: n8 = ((n8 & 0x7f) << 8) | data_region[q]; q += 1
+            return data_region[q:q+n8].decode('utf-8', 'replace')
+        # UTF-16LE: u16 char-count (high bit 0x8000 → 2×u16 for large), then UTF-16LE chars, then u16 NUL
+        c = struct.unpack('<H', data_region[p:p+2])[0]; q = p + 2
+        if c & 0x8000: c = ((c & 0x7fff) << 16) | struct.unpack('<H', data_region[q:q+2])[0]; q += 2
+        return data_region[q:q+2*c].decode('utf-16-le', 'replace')
 
     strings = [read_str(i) for i in range(scount)]
     def find(s):
@@ -62,11 +66,17 @@ def patch_manifest(raw, pkg):
     if val1 in strings:
         return None  # already injected
 
-    # --- rebuild string pool with the 2 value strings appended ---
+    # --- rebuild string pool with the 2 value strings appended (in the pool's own encoding) ---
+    def enc_entry(s):
+        if utf8:
+            b = s.encode('utf-8'); nchar = len(s.encode('utf-16-le')) // 2   # char-count = UTF-16 code units
+            return _enc_len_utf8(nchar) + _enc_len_utf8(len(b)) + b + b"\x00"
+        u = s.encode('utf-16-le')                                            # our values are short & ASCII (<0x8000)
+        return struct.pack('<H', len(u) // 2) + u + b"\x00\x00"
     new_entries = b""; new_offsets = []; cur = len(data_region)
     for s in (val1, val2):
         new_offsets.append(cur)
-        ent = _enc_len_utf8(len(s)) + _enc_len_utf8(len(s.encode('utf-8'))) + s.encode('utf-8') + b"\x00"
+        ent = enc_entry(s)
         new_entries += ent; cur += len(ent)
     i_val1, i_val2 = scount, scount + 1
     new_scount = scount + 2
