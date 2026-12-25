@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-40"
-AGENT_LABEL="v1.2.0"
+AGENT_VERSION="2026.12.25-41"
+AGENT_LABEL="v1.2.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -290,7 +290,7 @@ cfg_num(){ local v; v=$(cfg_get "$1"); [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v
 # "Open DENG when Termux opens": the Termux hook is installed and not switched off (same switch as in the DENG menu)
 open_deng_on(){ [ -f "${PREFIX:-/data/data/com.termux/files/usr}/etc/profile.d/deng-auto.sh" ] && [ ! -f "$HOME/.deng/noauto" ] && echo 1 || echo 0; }
 probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s,"lite":%s,"lite3d":%s,"inv":%s,"autops":%s,"autokey":%s,"float":%s}' \
-  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)" "$(cfg_num LITE 1)" "$(cfg_num LITE3D 0)" "$(cfg_num INV 1)" "$(cfg_num AUTOPS 0)" "$(cfg_num AUTOKEY 1)" "$(cfg_num FLOAT 0)"; }
+  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)" "$(cfg_num LITE 1)" "$(cfg_num LITE3D 0)" "$(cfg_num INV 1)" "$(cfg_num AUTOPS 0)" "$(cfg_num AUTOKEY 1)" "$(float_on && echo 1 || echo 0)"; }
 set_num(){ # payload key CFGKEY min max
   local v; v=$(jq -r --arg k "$2" '.[$k] // empty' <<<"$1"); [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$v" -ge "$4" ] && [ "$v" -le "$5" ] && cfg_set "$3" "$v"; return 0; }
 # true while the code616 rejoin monitor runs (Auto-Rejoin on); the website counts uptime only while it does
@@ -1691,6 +1691,16 @@ freeform_open(){
 # tag so a test run shows on the website Log / diagnostic exactly what happened on the phone.
 FLOATED="$BASE/.floated"
 flog(){ printf '[%s] [float] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/agent.log" 2>/dev/null; }
+ANDROID_SDK=""
+android_sdk(){ [ -n "$ANDROID_SDK" ] && { printf '%s' "$ANDROID_SDK"; return; }
+  ANDROID_SDK=$(root "getprop ro.build.version.sdk" 2>/dev/null | tr -cd '0-9'); [ -n "$ANDROID_SDK" ] || ANDROID_SDK=0; printf '%s' "$ANDROID_SDK"; }
+# Floating is AUTOMATIC, not a member toggle: on by itself on Android 12+ (SDK 31+), where the clone framework's own window
+# bounds misbehave and the OS freeform window is the fix. Older Android keeps the grid. cfg FLOAT is only a hidden override —
+# set it to 0 to force floating off, 1 to force it on — otherwise the Android version decides.
+float_on(){ local f; f=$(cfg_get FLOAT 2>/dev/null)
+  [ "$f" = 0 ] && return 1
+  [ "$f" = 1 ] && return 0
+  [ "$(android_sdk)" -ge 31 ] 2>/dev/null; }
 # "L T R B" from the clone's own window prefs (code616 --grid-slot computes & writes it), each parsed by name so order can't
 # swap them; empty if any is missing.
 grid_xywh(){ local p="$1" f="/data/data/$1/shared_prefs/${1}_preferences.xml" L T R B
@@ -1722,7 +1732,7 @@ float_place(){ local p="$1" i tid rect sz; allowed "$p" || return 1
 # Watcher: once per clone launch, float every running clone when FLOAT is on. Tracks the pid so a clone is floated once and a
 # window the member moved by hand is left alone; clears the marks (and does nothing) when Floating is off.
 float_sync(){ local st="$1" p pid last
-  if [ "$(cfg_num FLOAT 0)" != 1 ]; then [ -d "$FLOATED" ] && rm -f "$FLOATED"/* 2>/dev/null; return 0; fi
+  if ! float_on; then [ -d "$FLOATED" ] && rm -f "$FLOATED"/* 2>/dev/null; return 0; fi
   mkdir -p "$FLOATED"
   while IFS= read -r p; do [ -n "$p" ] || continue
     pid=$(root "pidof '$p'" 2>/dev/null | cut -d' ' -f1); [ -n "$pid" ] || { rm -f "$FLOATED/$p" 2>/dev/null; continue; }
