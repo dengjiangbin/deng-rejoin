@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-26"
-AGENT_LABEL="v1.0.6"
+AGENT_VERSION="2026.12.25-27"
+AGENT_LABEL="v1.0.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1299,11 +1299,50 @@ one_pkg(){ # validate payload.pkg is one of our clones; echoes it or fails
 # does it). With root we write the file straight in — no injected provider, no signing certificate. Then we launch and
 # let Roblox hydrate, and clone_signed tells us whether a REAL native login took (the wall the old cookie path hit).
 cr_xmlesc(){ printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+# When a seed+launch ends still signed out, this says WHY — so we stop blaming "hydration" blindly. The root seed only
+# writes two prefs files and never touches the WebView cookie DB, so each signal below is independent evidence:
+#   appStorage.json Username — the native login clone_signed looks for (the goal)
+#   native-handler .ROBLOSECURITY after boot — did Roblox KEEP our seed, or wipe it during its own webview->native migration
+#   webview cookie-DB rows — the Door's in-app CookieManager.setCookie (root can't write the DB, so a row = the Door ran ok)
+#   dengdoor ck + app auth log — was the Door even handed a cookie, and what did Roblox's auth layer say
+signin_autopsy(){
+  local pkg="$1" dd="/data/data/$pkg"
+  echo "${pkg##*.}: — sign-in autopsy —"
+  local as="$dd/files/appData/LocalStorage/appStorage.json" asz keys un
+  asz=$(root "stat -c %s '$as' 2>/dev/null" 2>/dev/null)
+  if [ -n "$asz" ]; then
+    keys=$(root "cat '$as' 2>/dev/null" 2>/dev/null | jq -rc '[keys[]]' 2>/dev/null)
+    un=$(root "cat '$as' 2>/dev/null" 2>/dev/null | jq -r '.Username // empty' 2>/dev/null)
+    echo "    appStorage.json: ${asz}B keys=$keys Username=$([ -n "$un" ] && echo yes || echo NONE)"
+  else
+    echo "    appStorage.json: MISSING (app wrote no native session)"
+  fi
+  local nhx="$dd/shared_prefs/WebViewCookieHandlerNativeStorage.xml" nlen
+  nlen=$(root "cat '$nhx' 2>/dev/null" 2>/dev/null | sed -n 's/.*name="\.ROBLOSECURITY">\(.*\)<\/string>.*/\1/p' | head -1 | tr -d '\n' | wc -c)
+  echo "    native-handler .ROBLOSECURITY after boot: $([ "${nlen:-0}" -gt 50 ] && echo "present (${nlen}c)" || echo "GONE/empty — Roblox wiped our seed on boot")"
+  local SQ W me rows; SQ=$(command -v sqlite3 2>/dev/null); me=$(id -u); W="$HOME/.autopsy.db"
+  rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
+  root "cp '$dd/app_webview/Default/Cookies' '$W' 2>/dev/null; cp '$dd/app_webview/Default/Cookies-wal' '$W-wal' 2>/dev/null; chown $me:$me '$W' '$W-wal' 2>/dev/null; chmod 600 '$W' '$W-wal' 2>/dev/null" 2>/dev/null
+  rows=$([ -n "$SQ" ] && "$SQ" "$W" "select count(*) from cookies where host_key like '%roblox.com' and name='.ROBLOSECURITY'" 2>/dev/null)
+  rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
+  echo "    webview cookie-DB .ROBLOSECURITY rows: ${rows:-?}  (>0 = Door's in-app setCookie worked; 0 = Door no-op/threw)"
+  echo "    dengdoor ck seeded: $(root "grep -q 'name=\"ck\"' '$dd/shared_prefs/dengdoor.xml' 2>/dev/null && echo yes || echo no" 2>/dev/null)"
+  echo "    --- clone auth/login log (tokens blanked) ---"
+  root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "$pkg|dengdoor|com\.deng\.door" | grep -iE "auth|login|logout|session|cookie|roblosecurity|signed|credential|account|unauthorized|401" | tail -20 | sed -E 's/\.ROBLOSECURITY[^ ;"<]*/.ROBLOSECURITY=<hidden>/g; s/[A-Za-z0-9_+\/=.-]{40,}/<long>/g' | sed 's/^/    /'
+  echo "${pkg##*.}: — end autopsy —"
+}
 cookie_restore(){
   local pkg="$1" ck="$2"
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
   [ "${#ck}" -gt 50 ] || { echo "${pkg##*.}: cookie empty/too short"; return 1; }
+  # Validate the cookie BEFORE spending 60s launching: an expired cookie can never hydrate, and the old flow blamed
+  # "hydration" for it. If it's dead, say so plainly (the account needs a refresh/re-bank) and don't launch.
+  local who uid uname
+  who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
+  uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null)
+  [ -n "$uid" ] || { echo "${pkg##*.}: ✗ cookie is expired/invalid ($(jq -r '.errors[0].message // "no auth"' <<<"$who" 2>/dev/null)) — refresh this account in the bank"; return 1; }
+  echo "${pkg##*.}: cookie valid → @$uname ($uid); seeding…"
   root "am force-stop $(fsu "$pkg")'$pkg'" >/dev/null 2>&1; sleep 1       # so it reads the seed fresh on next launch
   local dd="/data/data/$pkg" pf="/data/data/$pkg/shared_prefs/WebViewCookieHandlerNativeStorage.xml" now owner wrote
   now=$(( $(date +%s) * 1000 ))
@@ -1341,7 +1380,9 @@ cookie_restore(){
   local i signed=false
   for i in $(seq 1 12); do sleep 5; SIGNED_T[$pkg]=0; [ "$(clone_signed "$pkg")" = true ] && { signed=true; break; }; done
   if [ "$signed" = true ]; then echo "${pkg##*.}: ✓ signed in natively — restore works"; return 0; fi
-  echo "${pkg##*.}: ✗ still signed out after 60s (Roblox did not hydrate a native session from the cookie)"; return 1
+  echo "${pkg##*.}: ✗ still signed out after 60s (Roblox did not hydrate a native session from the cookie)"
+  signin_autopsy "$pkg"
+  return 1
 }
 # #2 UI rejoin fallback: if a clone is stuck on Roblox's own disconnect/reconnect dialog, tap Reconnect with root input
 # instead of a full relaunch — game-agnostic, needs no Delta. A safety net for when the heartbeat relaunch is slow or
