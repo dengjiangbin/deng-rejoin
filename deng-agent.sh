@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-36"
-AGENT_LABEL="v1.1.6"
+AGENT_VERSION="2026.12.25-37"
+AGENT_LABEL="v1.1.7"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -418,6 +418,10 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
       of="${C616_CFG%/*}/opened/$pkg"; ot=$(stat -c %Y "$of" 2>/dev/null || echo 0)
       [ "$ot" -gt 0 ] && [ $((now-ot)) -gt 150 ] && [ "$(clone_signed "$pkg")" != true ] && st=signout
     fi
+    # Opening: the Roblox app itself is still launching — its process started moments ago. This is a distinct phase from
+    # Joining, which is loading INTO the map once the app is already up. The first ~30s of a fresh process, while it's
+    # still "joining". During a rejoin the app also relaunches, so it reads Opening for ~30s, then Rejoining (below).
+    if [ "$r" = 1 ] && [ "$st" = joining ] && [[ "$ps" =~ ^[0-9]+$ ]] && [ $((now-ps)) -lt 30 ]; then st=opening; fi
     # Rejoining: the monitor (or the website's rejoin button) is bringing back a clone that was in the game and dropped,
     # crashed or was closed. Its marker ~/.code616/rj/<pkg> is written when it decides to rejoin and cleared once back in game.
     of="$RJD/$pkg"
@@ -2479,6 +2483,37 @@ cap_check(){
   fi
   return 0
 }
+# ---------- captcha / stuck-join auto-recovery (monitor-driven) ----------
+# Two things a per-clone STATE can't fix on its own, so the agent acts while Auto-Rejoin (the monitor) is on:
+#   1) a captcha the member never solves would sit "CAPTCHA" forever (the marker lives in the clone's log, so it doesn't
+#      clear until the clone reaches the game). After CAP_MAX we stop the clone (Standby) and log why — not stuck, and the
+#      member knows to solve it or swap the account.
+#   2) a join that fails with an HTTP/server error (e.g. 529 "Eror saat Bergabung") leaves the Roblox dialog on screen with
+#      a "Coba Lagi" (Try Again) button and no heartbeat, so nothing brings it back. We tap that button (ui_reconnect) to
+#      retry the join without a full relaunch. This is also what clears the 529 a member hits right AFTER solving a captcha
+#      (the captcha label lingers from the log, but the real blocker is now the 529), getting the clone into the map.
+# Throttled per clone (the uiautomator dump is heavy) and only pokes a clone that is actually stuck — never a normal join.
+CAPSEENP="$BASE/.capseen"; CMNT="$BASE/.cmnt"; CAP_MAX=240
+maint_reconnect(){ local p="$1" now last tf; now=$(date +%s); mkdir -p "$CMNT"; tf="$CMNT/$p.rc"
+  [ -s "$tf" ] && { last=$(cat "$tf" 2>/dev/null); [[ "$last" =~ ^[0-9]+$ ]] && [ $((now-last)) -lt 45 ] && return 0; }
+  printf '%s' "$now" > "$tf"; ui_reconnect "$p" >/dev/null 2>&1 || true; }
+clone_maint(){ local st="$1" now p state seen f; [ "$(mon_on)" = true ] || return 0
+  now=$(date +%s); mkdir -p "$CAPSEENP"
+  while IFS=$'\t' read -r p state; do [ -n "$p" ] || continue
+    case "$state" in
+      captcha) f="$CAPSEENP/$p"
+        if [ -s "$f" ]; then seen=$(cat "$f" 2>/dev/null); [[ "$seen" =~ ^[0-9]+$ ]] || { seen=$now; printf '%s' "$now" > "$f"; }
+        else seen=$now; printf '%s' "$now" > "$f"; fi
+        if [ $((now-seen)) -ge "$CAP_MAX" ]; then
+          off_mark "$p"; quiet_stop "$p" >/dev/null 2>&1; rm -f "$f" "$CAPD/$p" "$CAPD/$p.ev" 2>/dev/null
+          say "${p##*.}: captcha not solved for $((CAP_MAX/60)) min — put on Standby. Solve it on the clone (or swap the account), then Start again."
+        elif [ $((now-seen)) -ge 60 ]; then maint_reconnect "$p"   # past the first minute: clear any 529/HTTP dialog sitting behind a solved captcha
+        fi ;;
+      dc) rm -f "$CAPSEENP/$p" 2>/dev/null; maint_reconnect "$p" ;;   # disconnected / join-error dialog → tap Coba Lagi / Reconnect
+      *)  rm -f "$CAPSEENP/$p" 2>/dev/null ;;                          # in game / opening / normal joining → leave it alone, reset the captcha timer
+    esac
+  done < <(jq -r '.list[]? | select(.running==true) | [.pkg,.state] | @tsv' <<<"$st" 2>/dev/null)
+}
 # ---- Facelock: Roblox's age / face verification wall ----
 # When an account is blocked from joining any experience until it verifies its age, the clone stays running and signed in
 # but never reaches the game. We DETECT and report that state ("facelock") so the clone is labelled and the monitor stops
@@ -3125,6 +3160,7 @@ loop(){
     st=$(probe_status)
     api POST /api/device/heartbeat "$(jq -nc --argjson s "$st" --argjson d "$(door_json)" '{status:$s,door:$d}')"; body=$RESP
     door_tick "$body"
+    clone_maint "$st"   # captcha unsolved too long → Standby+inform; 529 / join-error dialog → tap Coba Lagi (only while the monitor is on)
     if [ "$HTTP" = 401 ]; then
       say 'Phone session ended (password changed?). Re-joining with the start deng login...'
       DEVICE_TOKEN=''; save_conf; ensure_linked; continue
