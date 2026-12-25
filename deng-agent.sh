@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-57"
-AGENT_LABEL="v1.3.7"
+AGENT_VERSION="2026.12.26-58"
+AGENT_LABEL="v1.3.8"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -3295,7 +3295,7 @@ loop(){
     if [ $((tick % 2)) = 0 ]; then key_heal; kw_tick; elif [ "$(kw_get phase)" != ok ]; then kw_tick; fi   # ~10s, ~5s while a key check runs: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
-    if [ $((tick % 2)) = 1 ]; then cookie_check; fi    # check saved cookies from the phone every ~10s; server only returns ones actually due, so new cookies validate almost instantly
+    if [ $((tick % 2)) = 1 ]; then [ -n "${CKPID:-}" ] && kill -0 "$CKPID" 2>/dev/null || { ( cookie_check ) >/dev/null 2>&1 & CKPID=$!; }; fi    # in the background: a big bank never slows commands or heartbeats. Check saved cookies from the phone every ~10s; server only returns ones actually due, so new cookies validate almost instantly
     if [ "$HTTP" = 200 ]; then
       rev=$(jq -r '.config.rev // -1' <<<"$body")
       [ "$rev" != "$LAST_REV" ] && pull_and_sync
