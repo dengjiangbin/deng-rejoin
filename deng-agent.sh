@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-31"
-AGENT_LABEL="v1.1.1"
+AGENT_VERSION="2026.12.25-32"
+AGENT_LABEL="v1.1.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1409,8 +1409,9 @@ dlog(){ printf '[%s]   door: %s\n' "$(date '+%m-%d %H:%M:%S')" "$1" >> "$BASE/ag
 # Hook mode leaves the manifest byte-identical to the original, so there's nothing in dumpsys to grep. We instead keep a
 # marker holding the injected clone's apk path; a reinstall (clean apk) changes that path, so the marker self-invalidates
 # and the clone is correctly seen as un-injected. Written on a successful inject (below).
-door_injected(){ local p="$1" mk="$BASE/door/inj/$p" cur
-  [ -s "$mk" ] || return 1
+door_injected(){ local p="${1:-}" mk cur
+  [ -n "$p" ] || return 1
+  mk="$BASE/door/inj/$p"; [ -s "$mk" ] || return 1
   cur=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1)
   [ -n "$cur" ] && [ "$cur" = "$(cat "$mk" 2>/dev/null)" ] && return 0
   rm -f "$mk" 2>/dev/null; return 1; }
@@ -1655,9 +1656,15 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # superadmin's Start), wait for the clones to boot, then sign every still-empty clone in from the bank.
                # Everything is logged to agent.log, so the result shows on the website Log and in the diagnostic.
                if [ "$(jq -r '.autosignin // 0' <<<"$pl")" = 1 ]; then
-                 printf '[%s] auto sign-in: ON — empty clones will be signed in from the cookie bank in ~60s\n' "$(date '+%m-%d %H:%M:%S')" >> "$BASE/agent.log" 2>/dev/null
-                 ( sleep 60
-                   { printf '[%s] auto sign-in: scanning for empty clones…\n' "$(date '+%m-%d %H:%M:%S')"
+                 printf '[%s] auto sign-in: ON — empty clones will be signed in from the cookie bank shortly\n' "$(date '+%m-%d %H:%M:%S')" >> "$BASE/agent.log" 2>/dev/null
+                 # Poll instead of a flat 60s: proceed as soon as a clone Start opened is up (cookie_restore_auto re-launches
+                 # and verifies each clone itself, so it needs them installed, not fully booted). Cap at 30s so a slow boot
+                 # still proceeds. A clone that needs injecting is uninstalled+rebuilt anyway, so a long pre-wait is wasted.
+                 ( waited=0
+                   while [ "$waited" -lt 30 ]; do sleep 5; waited=$((waited+5))
+                     [ "$waited" -ge 10 ] && [ -n "$(root "pidof com.moons.litesb com.moons.litesc com.moons.litesd 2>/dev/null" 2>/dev/null)" ] && break
+                   done
+                   { printf '[%s] auto sign-in: scanning for empty clones (after %ss)…\n' "$(date '+%m-%d %H:%M:%S')" "$waited"
                      cookie_restore_auto 2>&1 | while IFS= read -r l; do printf '[%s]   %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done
                    } >> "$BASE/agent.log" 2>/dev/null
                  ) >/dev/null 2>&1 &
