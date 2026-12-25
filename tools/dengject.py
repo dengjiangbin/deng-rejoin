@@ -2,7 +2,7 @@
 # DENG on-phone clone injector.
 # Turns an installed Roblox clone APK into a provider-injected clone WITHOUT recompiling resources
 # (appcloner clones carry a custom "ac" resource type that aapt2 cannot rebuild). It only:
-#   1) patches the binary AndroidManifest to add our Door provider (authority = <pkg>.dengdoor) by SURGICALLY
+#   1) patches the binary AndroidManifest to add our Door provider (authority = <pkg>.coreinit) by SURGICALLY
 #      appending to the string pool + splicing in a <provider> tag chunk — the resource map and every other
 #      byte stay IDENTICAL (no pyaxml/aapt round-trip, which shredded the resource map and broke android:theme),
 #   2) adds our generic classes6.dex (the Door provider),
@@ -62,7 +62,7 @@ def patch_manifest(raw, pkg):
         if iv < 0:
             raise SystemExit("required string not in pool: " + nm)
 
-    val1 = "com.deng.door.Door"; val2 = pkg + ".dengdoor"
+    val1 = "com.moons.core.InitProvider"; val2 = pkg + ".coreinit"   # neutral names: blend in, don't reveal the technique
     if val1 in strings:
         return None  # already injected
 

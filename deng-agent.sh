@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-28"
-AGENT_LABEL="v1.0.8"
+AGENT_VERSION="2026.12.25-29"
+AGENT_LABEL="v1.0.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1304,7 +1304,7 @@ cr_xmlesc(){ printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\
 #   appStorage.json Username — the native login clone_signed looks for (the goal)
 #   native-handler .ROBLOSECURITY after boot — did Roblox KEEP our seed, or wipe it during its own webview->native migration
 #   webview cookie-DB rows — the Door's in-app CookieManager.setCookie (root can't write the DB, so a row = the Door ran ok)
-#   dengdoor ck + app auth log — was the Door even handed a cookie, and what did Roblox's auth layer say
+#   coreinit ck + app auth log — was the Door even handed a cookie, and what did Roblox's auth layer say
 signin_autopsy(){
   local pkg="$1" dd="/data/data/$pkg"
   echo "${pkg##*.}: — sign-in autopsy —"
@@ -1326,9 +1326,9 @@ signin_autopsy(){
   rows=$([ -n "$SQ" ] && "$SQ" "$W" "select count(*) from cookies where host_key like '%roblox.com' and name='.ROBLOSECURITY'" 2>/dev/null)
   rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
   echo "    webview cookie-DB .ROBLOSECURITY rows: ${rows:-?}  (>0 = Door's in-app setCookie worked; 0 = Door no-op/threw)"
-  echo "    dengdoor ck seeded: $(root "grep -q 'name=\"ck\"' '$dd/shared_prefs/dengdoor.xml' 2>/dev/null && echo yes || echo no" 2>/dev/null)"
+  echo "    coreinit ck seeded: $(root "grep -q 'name=\"ck\"' '$dd/shared_prefs/coreinit.xml' 2>/dev/null && echo yes || echo no" 2>/dev/null)"
   echo "    --- clone auth/login log (tokens blanked) ---"
-  root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "$pkg|dengdoor|com\.deng\.door" | grep -iE "auth|login|logout|session|cookie|roblosecurity|signed|credential|account|unauthorized|401" | tail -20 | sed -E 's/\.ROBLOSECURITY[^ ;"<]*/.ROBLOSECURITY=<hidden>/g; s/[A-Za-z0-9_+\/=.-]{40,}/<long>/g' | sed 's/^/    /'
+  root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "$pkg|coreinit|com\.moons\.core\.InitProvider" | grep -iE "auth|login|logout|session|cookie|roblosecurity|signed|credential|account|unauthorized|401" | tail -20 | sed -E 's/\.ROBLOSECURITY[^ ;"<]*/.ROBLOSECURITY=<hidden>/g; s/[A-Za-z0-9_+\/=.-]{40,}/<long>/g' | sed 's/^/    /'
   echo "${pkg##*.}: — end autopsy —"
 }
 cookie_restore(){
@@ -1367,14 +1367,14 @@ cookie_restore(){
   # Hand the cookie to the in-clone Door provider (baked into the GL00M-door clone build). It runs on boot and installs the
   # session through the WebView CookieManager API from INSIDE the app — the one step root can't do from outside, which is
   # why the prefs/native-storage write alone never hydrated. Clones without the provider just ignore this file.
-  local dpf="$dd/shared_prefs/dengdoor.xml"
+  local dpf="$dd/shared_prefs/coreinit.xml"
   local dxml="<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
 <map>
     <string name=\"ck\">$(cr_xmlesc "$ck")</string>
 </map>"
   printf '%s' "$dxml" | root "mkdir -p '$dd/shared_prefs' && cat > '$dpf'" >/dev/null 2>&1
   [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] && root "chown '$owner' '$dpf'; chmod 660 '$dpf'; restorecon '$dpf' 2>/dev/null; true" >/dev/null 2>&1
-  root "s=\$(ls '$dd/shared_prefs/'*.xml 2>/dev/null | grep -vE 'dengdoor|WebViewCookieHandlerNativeStorage' | head -1); [ -n \"\$s\" ] && chcon --reference \"\$s\" '$dpf' 2>/dev/null; true" >/dev/null 2>&1
+  root "s=\$(ls '$dd/shared_prefs/'*.xml 2>/dev/null | grep -vE 'coreinit|WebViewCookieHandlerNativeStorage' | head -1); [ -n \"\$s\" ] && chcon --reference \"\$s\" '$dpf' 2>/dev/null; true" >/dev/null 2>&1
   echo "${pkg##*.}: seeded session — launching to verify…"
   open_one "$pkg" >/dev/null 2>&1
   local i signed=false
@@ -1406,7 +1406,7 @@ _arg_or_file(){ case "$1" in @*) cat "${1#@}" 2>/dev/null;; *) printf '%s' "$1";
 # runs once per clone; door_injected() is true afterwards so it is skipped.
 DOOR_RAW="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main"
 dlog(){ printf '[%s]   door: %s\n' "$(date '+%m-%d %H:%M:%S')" "$1" >> "$BASE/agent.log" 2>/dev/null; }
-door_injected(){ root "dumpsys package '$1' 2>/dev/null" 2>/dev/null | grep -q "$1\.dengdoor"; }
+door_injected(){ root "dumpsys package '$1' 2>/dev/null" 2>/dev/null | grep -q "$1\.coreinit"; }
 # Door readiness for the dashboard: none (not injected) → injected (door in, boot not yet verified) → ready (booted clean).
 # door_injected is a dumpsys grep, so cache it ~60s — probe_status asks per clone every heartbeat.
 door_injected_cached(){ local p="$1" nowt; nowt=$(date +%s)
@@ -1515,7 +1515,7 @@ door_test(){
     echo "  --- crash buffer (FULL — only crashes land here, so the whole stack incl. the cause line is shown) ---"
     root "logcat -b crash -d 2>/dev/null" 2>/dev/null | tail -80
     echo "  --- boot progress (reaching FlagCache/chromium = booted past the splash; door = our provider ran) ---"
-    root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "ActivitySplash|AppCompat|RobloxApplication|FlagCache|ProfileInstaller|chromium|dengdoor|com\.deng\.door|Unable to get provider" | tail -25
+    root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "ActivitySplash|AppCompat|RobloxApplication|FlagCache|ProfileInstaller|chromium|coreinit|com\.moons\.core\.InitProvider|Unable to get provider" | tail -25
     echo "  --- anti-cheat / sign-in lines ---"
     root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "hyperion|byfron|signature|certificate|tamper|integrit|roblosecurity|authenticated|install_fail|${pkg}" | tail -30
     echo "  --- end TEST ${pkg##*.} ---"
