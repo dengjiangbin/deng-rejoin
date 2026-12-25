@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-49"
-AGENT_LABEL="v1.2.9"
+AGENT_VERSION="2026.12.25-50"
+AGENT_LABEL="v1.3.0"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -690,20 +690,28 @@ ps_clone_cookie(){ local pkg="$1" T="/data/data/$pkg/app_webview/Default/Cookies
 # Join link of a private server the clone's account owns (the id from create or from my-private-servers).
 # Roblox's create and list answers carry no link: PATCH /v1/vip-servers/{id} returns it (switching the server on if it
 # was off); a server that has no join code yet gets one with newJoinCode. Prints the clone deep link, or nothing.
-ps_link_for(){ local id="$1" ck="$2" csrf="$3" place="$4" r link dl body
-  for body in '{"active":true}' '{"active":true,"newJoinCode":true}'; do
-    r=''; link=''; dl=''
-    r=$(curl -sS -m 20 -X PATCH -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "$body" "https://games.roblox.com/v1/vip-servers/$id" 2>/dev/null)
-    link=$(jq -r '.link // empty' <<<"$r" 2>/dev/null)
-    # Roblox RETIRED the old placeId&linkCode deep link — the app answers "This link doesn't exist" for it. The only
-    # link that opens a private server on the app now is the new share link ( /share?code=…&type=Server ), which the
-    # vip-servers endpoint returns in .link. Build the deep link from .link and keep it ONLY if it is that new form;
-    # never hand the clone the obsolete joinCode link (that was the "invalid link" bug), fall through to public instead.
-    [ -n "$link" ] && dl=$(to_deeplink "$link" 2>/dev/null)
-    if [[ "$dl" =~ ^roblox://navigation/share_links\?code= ]] && ps_valid "$dl"; then printf '%s' "$dl"; return 0; fi
-    if [ -n "$link" ]; then pslog "link for server $id ($body): .link=$(printf '%s' "$link" | sed -E 's/(code=)[A-Za-z0-9_-]+/\1<hidden>/g' | cut -c1-120) (not the new share form, skipped)"
-    else pslog "link for server $id ($body): no .link in response: $(printf '%s' "$r" | tr -d '\n' | sed -E 's/([A-Za-z0-9_-]{6})[A-Za-z0-9_-]{10,}/\1…/g' | cut -c1-200)"; fi
+# A private server's join link is now a SHARE link: roblox://navigation/share_links?code=<code>&type=Server. The old
+# placeId&privateServerLinkCode deeplink is retired ("invalid link"). We enable joining + refresh the join code, pull the
+# server's own link code, then mint a share-link id for it via Roblox's sharelinks API and build the new deep link. Each
+# clone owns its own server, so this is per-clone (no 524). Every response is logged so the exact request shape can be
+# confirmed from the diagnostic and tightened.
+ps_link_for(){ local id="$1" ck="$2" csrf="$3" place="$4" r link lc gen gid dl b
+  r=$(curl -sS -m 20 -X PATCH -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d '{"active":true,"newJoinCode":true}' "https://games.roblox.com/v1/vip-servers/$id" 2>/dev/null)
+  link=$(jq -r '.link // empty' <<<"$r" 2>/dev/null)
+  lc=$(printf '%s' "$link" | sed -nE 's/.*privateServerLinkCode=([A-Za-z0-9_-]+).*/\1/p')          # the server's own link code
+  [ -n "$lc" ] || lc=$(jq -r '.joinCode // .accessCode // empty' <<<"$r" 2>/dev/null)
+  [ -n "$lc" ] || { pslog "server $id: no link code in response: $(printf '%s' "$r" | tr -d '\n' | sed -E 's/([A-Za-z0-9_-]{6})[A-Za-z0-9_-]{10,}/\1…/g' | cut -c1-160)"; return 1; }
+  # mint a share-link id for this server (new join format)
+  for b in "{\"linkType\":\"Server\",\"data\":{\"placeId\":$place,\"linkCode\":\"$lc\"}}" "{\"linkType\":\"Server\",\"data\":{\"placeId\":$place,\"privateServerLinkCode\":\"$lc\"}}"; do
+    gen=$(curl -sS -m 20 -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "$b" "https://apis.roblox.com/sharelinks/v1/generate" 2>/dev/null)
+    gid=$(jq -r '.linkId // .id // .shareId // empty' <<<"$gen" 2>/dev/null)
+    if [[ "$gid" =~ ^[A-Za-z0-9_-]{6,128}$ ]]; then dl="roblox://navigation/share_links?code=$gid&type=Server"
+      ps_valid "$dl" && { pslog "server $id: minted share link ok"; printf '%s' "$dl"; return 0; }; fi
+    pslog "server $id: sharelinks generate -> $(printf '%s' "$gen" | tr -d '\n' | sed -E 's/([A-Za-z0-9_-]{10})[A-Za-z0-9_-]{8,}/\1…/g' | cut -c1-160)"
   done
+  # fallback: some servers accept the raw link code directly as the share code
+  dl="roblox://navigation/share_links?code=$lc&type=Server"
+  if ps_valid "$dl"; then pslog "server $id: using link code directly as share code (fallback)"; printf '%s' "$dl"; return 0; fi
   return 1; }
 auto_ps(){ local pkg="$1" place="$2"
   [[ "$place" =~ ^[0-9]{1,20}$ ]] || return 0
@@ -734,15 +742,16 @@ auto_ps(){ local pkg="$1" place="$2"
   : > "$nf"; pslog "${pkg##*.}: no private server (create: $(printf '%s' "$resp" | tr -d '\n' | cut -c1-140)) -> random public server"; return 0; }
 want_url(){ local pkg="$1" t; t=$(want_target "$pkg")
   [ "$(cfg_num AUTOPS 0)" = 1 ] || rm -f "$PS_CACHE"/*.nofree2.* 2>/dev/null   # off: forget 'no free server', next time on asks again
-  # Auto-PS must NOT override a usable private-server link the member already assigned. A saved /share link (new form)
-  # canon's to a share_links deep link — if the target is already that, keep it and skip auto-PS entirely (this was the
-  # "it joined public without using my link" case: auto-PS created its own server and clobbered the assigned link).
-  if [ "$(cfg_num AUTOPS 0)" = 1 ] && [ "${t#ps|}" = "$t" ] && ! [[ "$(canon_url "$t" 2>/dev/null)" =~ ^roblox://navigation/share_links\?code= ]]; then   # on, target not already a private server
+  # With Auto-PS on, EVERY clone gets its OWN private server — never a single link shared across clones (that's the
+  # error-524 bug: only the owner can join one private server, so the other clones are refused). So auto_ps wins here, and
+  # if it can't make one we fall back to a random PUBLIC server, never to a shared assigned link. Turn Auto-PS off to use
+  # one assigned link instead.
+  if [ "$(cfg_num AUTOPS 0)" = 1 ] && [ "${t#ps|}" = "$t" ]; then   # on, and target is not already a private server
     local place=""; case "$t" in pj\|*) place=${t#pj|}; place=${place%%|*};; esac
     [ -n "$place" ] || place=$(cfg_get PLACE_ID)
     local ap; ap=$(auto_ps "$pkg" "$place")
     if [ -n "$ap" ]; then t="ps|$ap"
-    elif [ -z "$t" ] && [[ "$place" =~ ^[0-9]{1,20}$ ]]; then t="pj|$place|"; fi   # no free PS here: random public server
+    elif [[ "$place" =~ ^[0-9]{1,20}$ ]]; then t="pj|$place|"; fi   # auto_ps couldn't make one → random public, NOT a shared link
   fi
   canon_url "$t"; }
 write_pkg_links(){ local cfg="$1" tmp="$PKG_LINKS.agent.$$" n=0 p one t
