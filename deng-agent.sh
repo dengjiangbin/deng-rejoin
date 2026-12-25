@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-27"
-AGENT_LABEL="v1.0.7"
+AGENT_VERSION="2026.12.25-28"
+AGENT_LABEL="v1.0.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -295,7 +295,7 @@ set_num(){ # payload key CFGKEY min max
   local v; v=$(jq -r --arg k "$2" '.[$k] // empty' <<<"$1"); [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$v" -ge "$4" ] && [ "$v" -le "$5" ] && cfg_set "$3" "$v"; return 0; }
 # true while the code616 rejoin monitor runs (Auto-Rejoin on); the website counts uptime only while it does
 mon_on(){ local p; p=$(cat "$HOME/.code616/monitor.lock/pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && echo true || echo false; }
-SQL_TRIED=""; declare -A SIGNED_V=() SIGNED_T=()
+SQL_TRIED=""; declare -A SIGNED_V=() SIGNED_T=() DOORJ_V=() DOORJ_T=()
 clone_signed(){ # true only if this clone is NATIVELY logged in — the app decides that from appStorage (a real
   # Username), NOT the WebView cookie jar, which can keep a stale .ROBLOSECURITY after logout. A logged-out
   # clone has CredentialValue and no Username, so it correctly reads as empty (a valid Quick Sign-in target). ~90s cache.
@@ -435,7 +435,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="${SD_NAME:-Delta}"; exr=delta;; arceus) exn="${ARX_NAME:-Arceus X}";; esac
     nolua "$pkg" && exn='Roblox'   # the plain Roblox app: watched by its app only   # name on the sticker (the real executor); shared Delta reports as delta
     hl+="$pkg $st $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed} + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end)')','
+    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end)')','
   done <<< "$raw"
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
@@ -1407,6 +1407,18 @@ _arg_or_file(){ case "$1" in @*) cat "${1#@}" 2>/dev/null;; *) printf '%s' "$1";
 DOOR_RAW="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main"
 dlog(){ printf '[%s]   door: %s\n' "$(date '+%m-%d %H:%M:%S')" "$1" >> "$BASE/agent.log" 2>/dev/null; }
 door_injected(){ root "dumpsys package '$1' 2>/dev/null" 2>/dev/null | grep -q "$1\.dengdoor"; }
+# Door readiness for the dashboard: none (not injected) → injected (door in, boot not yet verified) → ready (booted clean).
+# door_injected is a dumpsys grep, so cache it ~60s — probe_status asks per clone every heartbeat.
+door_injected_cached(){ local p="$1" nowt; nowt=$(date +%s)
+  [ -n "${DOORJ_T[$p]:-}" ] && [ $((nowt - DOORJ_T[p])) -lt 60 ] && { echo "${DOORJ_V[$p]:-false}"; return; }
+  local r=false; door_injected "$p" && r=true; DOORJ_V[$p]=$r; DOORJ_T[$p]=$nowt; echo "$r"; }
+# "ready" marker is written by door_test ONLY after a clean boot (no FATAL crash); door_inject clears it on every (re)build.
+door_field(){ local p="$1"
+  # Fast path: a clone we've never injected has no cached clean original and no ready marker — it's 'none', and we skip
+  # the dumpsys entirely (keeps probe_status cheap: only ever-injected clones pay for the injected-check).
+  [ -f "$BASE/door/orig/$p.apk" ] || [ -f "$BASE/door/ready/$p" ] || { echo none; return; }
+  [ "$(door_injected_cached "$p")" = true ] || { echo none; return; }
+  [ -f "$BASE/door/ready/$p" ] && echo ready || echo injected; }
 door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); still need keytool+apksigner to sign
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
   command -v keytool >/dev/null 2>&1 || pkg install -y openjdk-17 >/dev/null 2>&1
@@ -1441,6 +1453,7 @@ door_inject(){
       door_grant "$pkg"; echo "${pkg##*.}: already injected"; return 0
     fi
   fi
+  mkdir -p "$D/ready" 2>/dev/null; rm -f "$D/ready/$pkg"; DOORJ_T[$pkg]=0   # fresh (re)build → boot not yet verified
   dlog "${pkg##*.}: injecting provider (pulling the clone apk, a few min)…"
   door_tools || { dlog "${pkg##*.}: tool setup failed (need keytool, apksigner)"; echo 'tools missing'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { dlog 'fetch dengject.py failed'; echo fail; return 1; }
@@ -1469,7 +1482,7 @@ door_inject(){
   local t="/data/local/tmp/deng_door_$$.apk" out
   out=$(root "cp '$D/signed.apk' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
   rm -f "$D/in.apk" "$D/out.apk" "$D/signed.apk"
-  if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; door_grant "$pkg"; dlog "${pkg##*.}: ✓ injected clone installed (+ all-files access granted)"; echo injected; return 0; fi
+  if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; DOORJ_T[$pkg]=0; door_grant "$pkg"; dlog "${pkg##*.}: ✓ injected clone installed (+ all-files access granted)"; echo injected; return 0; fi
   dlog "${pkg##*.}: install failed — $(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)"; echo 'install failed'; return 1
 }
 
@@ -1507,9 +1520,17 @@ door_test(){
     root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "hyperion|byfron|signature|certificate|tamper|integrit|roblosecurity|authenticated|install_fail|${pkg}" | tail -30
     echo "  --- end TEST ${pkg##*.} ---"
   } >> "$BASE/agent.log" 2>&1
+  # Dashboard readiness: booted clean = launched AND no FATAL in the crash buffer (cleared just before launch, so any
+  # FATAL here is from this run). Clean → mark 'ready to sign in'; a crash leaves it un-ready (shows 'injected', not 'ready').
+  local crashed=0 ready=no
+  root "logcat -b crash -d 2>/dev/null" 2>/dev/null | grep -q 'FATAL EXCEPTION' && crashed=1
+  mkdir -p "$BASE/door/ready" 2>/dev/null
+  if [ -n "$pid" ] && [ "$crashed" = 0 ]; then : > "$BASE/door/ready/$pkg"; ready=yes; else rm -f "$BASE/door/ready/$pkg"; fi
+  DOORJ_T[$pkg]=0
+  dlog "TEST ${pkg##*.}: boot $([ "$ready" = yes ] && echo 'clean → ready to sign in' || echo "had a crash → not ready (fatal=$crashed)")"
   # stop the test clone and leave it 'off' so nothing relaunches it (the website ▶ brings it back when the user wants)
   root "am force-stop '$pkg' 2>/dev/null; true" >/dev/null 2>&1
-  echo "test done on ${pkg##*.} (launched=$([ -n "$pid" ] && echo yes || echo no), signed=$(clone_signed "$pkg")) — clone stopped & left off; full capture in Control Panel → Log / diagnostic"
+  echo "test done on ${pkg##*.} (launched=$([ -n "$pid" ] && echo yes || echo no), booted clean=$ready, signed=$(clone_signed "$pkg")) — clone stopped & left off; full capture in Control Panel → Log / diagnostic"
 }
 
 # Just the tools baking needs (no signing — AppCloner signs the clone). Manifest patch is pure-python stdlib now: python only.
