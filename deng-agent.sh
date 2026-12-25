@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-37"
-AGENT_LABEL="v1.1.7"
+AGENT_VERSION="2026.12.25-38"
+AGENT_LABEL="v1.1.8"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2497,6 +2497,24 @@ CAPSEENP="$BASE/.capseen"; CMNT="$BASE/.cmnt"; CAP_MAX=240
 maint_reconnect(){ local p="$1" now last tf; now=$(date +%s); mkdir -p "$CMNT"; tf="$CMNT/$p.rc"
   [ -s "$tf" ] && { last=$(cat "$tf" 2>/dev/null); [[ "$last" =~ ^[0-9]+$ ]] && [ $((now-last)) -lt 45 ] && return 0; }
   printf '%s' "$now" > "$tf"; ui_reconnect "$p" >/dev/null 2>&1 || true; }
+# Auto private-server self-heal: a private server we create on a game that doesn't give FREE ones (or with a R$0 account)
+# comes back with a share link Roblox then rejects at join time ("Tautan Tidak Valid / link doesn't exist"), so the clone
+# sits at the lobby forever. When a clone that has a cached private-server link has been stuck out of the game long enough,
+# drop that link, mark the map "no free private server" (so Auto PS stops recreating it → public), and rejoin to a public
+# server. A clone with no private-server link (already public) is left alone, so this never touches a normal join.
+ps_fallback(){ local p="$1" now="$2" cf place sf since
+  cf=$(ls "$PS_CACHE/$p".* 2>/dev/null | grep -v '\.nofree2\.' | head -1)
+  [ -n "$cf" ] || { rm -f "$CMNT/$p.stuck" 2>/dev/null; return 0; }
+  sf="$CMNT/$p.stuck"; mkdir -p "$CMNT"
+  if [ -s "$sf" ]; then since=$(cat "$sf" 2>/dev/null); [[ "$since" =~ ^[0-9]+$ ]] || { since=$now; printf '%s' "$now" > "$sf"; }
+  else since=$now; printf '%s' "$now" > "$sf"; fi
+  [ $((now-since)) -ge 80 ] || return 0
+  place=${cf##*.}
+  rm -f "$PS_CACHE/$p".* 2>/dev/null
+  [[ "$place" =~ ^[0-9]+$ ]] && : > "$PS_CACHE/$p.nofree2.$place"
+  rm -f "$sf" 2>/dev/null
+  say "${p##*.}: private-server link didn't work (Roblox: invalid link) — switched to a public server and rejoined."
+  local u; u=$(want_url "$p" 2>/dev/null); [ -n "$u" ] && rejoin_one "$p" "$u" >/dev/null 2>&1; }
 clone_maint(){ local st="$1" now p state seen f; [ "$(mon_on)" = true ] || return 0
   now=$(date +%s); mkdir -p "$CAPSEENP"
   while IFS=$'\t' read -r p state; do [ -n "$p" ] || continue
@@ -2509,8 +2527,9 @@ clone_maint(){ local st="$1" now p state seen f; [ "$(mon_on)" = true ] || retur
           say "${p##*.}: captcha not solved for $((CAP_MAX/60)) min — put on Standby. Solve it on the clone (or swap the account), then Start again."
         elif [ $((now-seen)) -ge 60 ]; then maint_reconnect "$p"   # past the first minute: clear any 529/HTTP dialog sitting behind a solved captcha
         fi ;;
-      dc) rm -f "$CAPSEENP/$p" 2>/dev/null; maint_reconnect "$p" ;;   # disconnected / join-error dialog → tap Coba Lagi / Reconnect
-      *)  rm -f "$CAPSEENP/$p" 2>/dev/null ;;                          # in game / opening / normal joining → leave it alone, reset the captcha timer
+      dc)      rm -f "$CAPSEENP/$p" 2>/dev/null; maint_reconnect "$p"; ps_fallback "$p" "$now" ;;   # disconnected / join-error → tap Coba Lagi, and self-heal a dead private-server link
+      joining) rm -f "$CAPSEENP/$p" 2>/dev/null; ps_fallback "$p" "$now" ;;                          # stuck "Joining Map" with a bad private-server link → public (never pokes a normal/public join)
+      *)       rm -f "$CAPSEENP/$p" "$CMNT/$p.stuck" 2>/dev/null ;;                                   # in game / opening / rejoining → reset both timers
     esac
   done < <(jq -r '.list[]? | select(.running==true) | [.pkg,.state] | @tsv' <<<"$st" 2>/dev/null)
 }
