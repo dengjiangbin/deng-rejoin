@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-66"
-AGENT_LABEL="v1.4.6"
+AGENT_VERSION="2026.12.26-67"
+AGENT_LABEL="v1.4.7"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -567,7 +567,7 @@ step_prep(){ local now k t; now=$(date +%s)
   step_put "$1" prep "$BASHPID" "$now" "$3" "$4" "$t"; }
 # a clone being prepared is uninstalled for a few seconds: it stays in the list meanwhile
 step_prepping(){ local f k a; for f in "$BASE/step"/com.*; do [ -f "$f" ] || continue; read -r k a _ < "$f" 2>/dev/null; [ "$k" = prep ] && kill -0 "$a" 2>/dev/null && printf '%s\n' "${f##*/}"; done; true; }
-step_pct(){ local e=$(( $(date +%s) - $1 )) f; [ $e -ge 0 ] || e=0; f=$(( e * 100 / $4 )); [ $f -le 95 ] || f=95; echo $(( $2 + ($3 - $2) * f / 100 )); }
+step_pct(){ local e=$(( $(date +%s) - $1 )) d=$4; [ $e -ge 0 ] || e=0; [ "${d:-0}" -gt 0 ] || d=1; echo $(( $2 + ($3 - $2) * (e * 4) / (e * 4 + d) )); }
 # pkg, state so far, running -> sets STEP_ST (prep / cookie / queue / fail, or empty) and STEP_X ("45", "2/3")
 step_of(){ local k='' a='' b='' c='' d='' e=''; STEP_ST=''; STEP_X=''
   [ -f "$STEPD/$1" ] && read -r k a b c d e < "$STEPD/$1" 2>/dev/null
