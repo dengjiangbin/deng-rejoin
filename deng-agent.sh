@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-39"
-AGENT_LABEL="v1.1.9"
+AGENT_VERSION="2026.12.25-40"
+AGENT_LABEL="v1.2.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -289,8 +289,8 @@ HB_REL='files/gloop/external/Workspace/code616_hb.txt'
 cfg_num(){ local v; v=$(cfg_get "$1"); [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v" || printf '%s' "$2"; }
 # "Open DENG when Termux opens": the Termux hook is installed and not switched off (same switch as in the DENG menu)
 open_deng_on(){ [ -f "${PREFIX:-/data/data/com.termux/files/usr}/etc/profile.d/deng-auto.sh" ] && [ ! -f "$HOME/.deng/noauto" ] && echo 1 || echo 0; }
-probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s,"lite":%s,"lite3d":%s,"inv":%s,"autops":%s,"autokey":%s}' \
-  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)" "$(cfg_num LITE 1)" "$(cfg_num LITE3D 0)" "$(cfg_num INV 1)" "$(cfg_num AUTOPS 0)" "$(cfg_num AUTOKEY 1)"; }
+probe_cfg(){ printf '{"delay":%s,"interval":%s,"cols":%s,"key_wait":%s,"hb":%s,"hb_stale":%s,"mindp":%s,"autostart":%s,"opendeng":%s,"orient":%s,"idle_rj":%s,"lite":%s,"lite3d":%s,"inv":%s,"autops":%s,"autokey":%s,"float":%s}' \
+  "$(cfg_num DELAY 25)" "$(cfg_num INTERVAL 20)" "$(cfg_num COLS 0)" "$(cfg_num KEY_WAIT 20)" "$(cfg_num HB 1)" "$(cfg_num HB_STALE 120)" "$(cfg_num MINDP 96)" "$(cfg_num AUTOSTART 0)" "$(open_deng_on)" "$(cfg_num ORIENT 0)" "$(cfg_num IDLE_RJ 0)" "$(cfg_num LITE 1)" "$(cfg_num LITE3D 0)" "$(cfg_num INV 1)" "$(cfg_num AUTOPS 0)" "$(cfg_num AUTOKEY 1)" "$(cfg_num FLOAT 0)"; }
 set_num(){ # payload key CFGKEY min max
   local v; v=$(jq -r --arg k "$2" '.[$k] // empty' <<<"$1"); [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$v" -ge "$4" ] && [ "$v" -le "$5" ] && cfg_set "$3" "$v"; return 0; }
 # true while the code616 rejoin monitor runs (Auto-Rejoin on); the website counts uptime only while it does
@@ -1682,6 +1682,55 @@ freeform_open(){
   echo "${pkg##*.}: freeform window (task $tid)${rect:+ at [$rect]}"
 }
 
+# ---- Floating windows (cfg FLOAT) — the Android-12-safe way to float the clones ----
+# AppCloner's own "Floating app" crashes on Android 12 (bad cast in FloatingApp$2.invoke; the injector neuters it), so instead
+# we put each clone in a real OS FREEFORM window AFTER it has launched normally. The launch / sign-in / Door-inject / join path
+# is NOT touched at all — this only resizes the window of an already-running clone. It runs from a watcher (float_sync) in the
+# main loop, so it floats clones whoever launched them (Start, a website rejoin, or the Termux monitor's auto-rejoin), once per
+# launch. Opt-in: only when FLOAT=1; off = the normal grid, nothing changes. Every step is logged to agent.log with a [float]
+# tag so a test run shows on the website Log / diagnostic exactly what happened on the phone.
+FLOATED="$BASE/.floated"
+flog(){ printf '[%s] [float] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/agent.log" 2>/dev/null; }
+# "L T R B" from the clone's own window prefs (code616 --grid-slot computes & writes it), each parsed by name so order can't
+# swap them; empty if any is missing.
+grid_xywh(){ local p="$1" f="/data/data/$1/shared_prefs/${1}_preferences.xml" L T R B
+  L=$(root "grep -oE 'left\" value=\"[0-9]+' '$f' 2>/dev/null | grep -oE '[0-9]+' | head -1" 2>/dev/null)
+  T=$(root "grep -oE 'top\" value=\"[0-9]+' '$f' 2>/dev/null | grep -oE '[0-9]+' | head -1" 2>/dev/null)
+  R=$(root "grep -oE 'right\" value=\"[0-9]+' '$f' 2>/dev/null | grep -oE '[0-9]+' | head -1" 2>/dev/null)
+  B=$(root "grep -oE 'bottom\" value=\"[0-9]+' '$f' 2>/dev/null | grep -oE '[0-9]+' | head -1" 2>/dev/null)
+  [[ "$L" =~ ^[0-9]+$ ]] && [[ "$T" =~ ^[0-9]+$ ]] && [[ "$R" =~ ^[0-9]+$ ]] && [[ "$B" =~ ^[0-9]+$ ]] && printf '%s %s %s %s' "$L" "$T" "$R" "$B"; }
+# Put one already-running clone into a freeform window at its grid rect. Safe to run backgrounded; never relaunches the clone.
+float_place(){ local p="$1" i tid rect sz; allowed "$p" || return 1
+  flog "${p##*.}: start — Floating is ON, placing this clone in an OS freeform window"
+  root "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1; true" >/dev/null 2>&1
+  flog "${p##*.}: freeform globals set (enable_freeform_support=1, force_resizable_activities=1)"
+  sz=$(root 'wm size' 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | tail -1); flog "${p##*.}: screen ${sz:-unknown}"
+  # the grid's own math writes the rect to the clone's prefs; refresh it (harmless on a running clone) then read it back
+  [ -f "$HOME/code616.sh" ] && { timeout 20 bash "$HOME/code616.sh" --grid-slot "$p" </dev/null >/dev/null 2>&1 || true; }
+  rect=$(grid_xywh "$p"); flog "${p##*.}: grid rect = ${rect:-<none in prefs — will float at the OS default spot>}"
+  for i in $(seq 1 20); do root "pidof '$p'" >/dev/null 2>&1 && { tid=$(freeform_taskid "$p"); [ -n "$tid" ] && break; }; sleep 1; done
+  if [ -z "$tid" ]; then flog "${p##*.}: FAILED — no running task id after 20s (clone not up, crashed, or dumpsys format differs on this ROM)"; return 1; fi
+  flog "${p##*.}: task id = $tid"
+  if root "am task $tid resize 5" >/dev/null 2>&1; then flog "${p##*.}: task $tid set to freeform mode (am task resize-mode 5)"
+  else flog "${p##*.}: note — 'am task resize-mode 5' not accepted on this ROM (relying on the freeform globals)"; fi
+  if [ -n "$rect" ]; then
+    if root "am task $tid resize $rect" >/dev/null 2>&1; then flog "${p##*.}: placed at [$rect] via 'am task $tid resize'"
+    elif root "wm task-resize $tid $rect" >/dev/null 2>&1; then flog "${p##*.}: placed at [$rect] via 'wm task-resize' (am resize failed)"
+    else flog "${p##*.}: WARNING — both 'am task resize' and 'wm task-resize' failed for [$rect]; left in freeform at its default spot"; fi
+  fi
+  flog "${p##*.}: done"; }
+# Watcher: once per clone launch, float every running clone when FLOAT is on. Tracks the pid so a clone is floated once and a
+# window the member moved by hand is left alone; clears the marks (and does nothing) when Floating is off.
+float_sync(){ local st="$1" p pid last
+  if [ "$(cfg_num FLOAT 0)" != 1 ]; then [ -d "$FLOATED" ] && rm -f "$FLOATED"/* 2>/dev/null; return 0; fi
+  mkdir -p "$FLOATED"
+  while IFS= read -r p; do [ -n "$p" ] || continue
+    pid=$(root "pidof '$p'" 2>/dev/null | cut -d' ' -f1); [ -n "$pid" ] || { rm -f "$FLOATED/$p" 2>/dev/null; continue; }
+    last=$(cat "$FLOATED/$p" 2>/dev/null); [ "$last" = "$pid" ] && continue   # already floated this launch
+    printf '%s' "$pid" > "$FLOATED/$p"; ( float_place "$p" ) >/dev/null 2>&1 &
+  done < <(jq -r '.list[]? | select(.running==true) | .pkg' <<<"$st" 2>/dev/null)
+}
+
 run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
   case "$action" in
@@ -1851,7 +1900,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     set_target) local t; t=$(remote_target "$(jq -c '{target:.}' <<<"$pl")"); apply_target "$t"; echo 'target saved';;
     set_settings) set_num "$pl" delay DELAY 0 3600; set_num "$pl" interval INTERVAL 1 3600; set_num "$pl" cols COLS 0 8
                   set_num "$pl" key_wait KEY_WAIT 1 180; set_num "$pl" hb HB 0 1; set_num "$pl" hb_stale HB_STALE 30 3600; set_num "$pl" mindp MINDP 40 400; set_num "$pl" autostart AUTOSTART 0 1; set_num "$pl" orient ORIENT 0 2; set_num "$pl" idle_rj IDLE_RJ 0 240
-                  set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1; set_num "$pl" inv INV 0 1; set_num "$pl" autops AUTOPS 0 1; set_num "$pl" autokey AUTOKEY 0 1
+                  set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1; set_num "$pl" inv INV 0 1; set_num "$pl" autops AUTOPS 0 1; set_num "$pl" autokey AUTOKEY 0 1; set_num "$pl" float FLOAT 0 1
                   # trade capture (the website sends it only to the owner's phones): put the marker in every clone now
                   if [ -n "$(jq -r '.tcap // empty' <<<"$pl")" ]; then set_num "$pl" tcap TCAP 0 1; ( hb_install ) >/dev/null 2>&1; fi
                   # Auto bypass Delta key switched off: let go of every clone the key check was holding back, right away
@@ -3191,6 +3240,7 @@ loop(){
     api POST /api/device/heartbeat "$(jq -nc --argjson s "$st" --argjson d "$(door_json)" '{status:$s,door:$d}')"; body=$RESP
     door_tick "$body"
     clone_maint "$st"   # captcha unsolved too long → Standby+inform; 529 / join-error dialog → tap Coba Lagi (only while the monitor is on)
+    float_sync "$st"    # Floating windows (cfg FLOAT): once per launch, put each running clone in an OS freeform window
     if [ "$HTTP" = 401 ]; then
       say 'Phone session ended (password changed?). Re-joining with the start deng login...'
       DEVICE_TOKEN=''; save_conf; ensure_linked; continue
