@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-56"
-AGENT_LABEL="v1.3.6"
+AGENT_VERSION="2026.12.26-57"
+AGENT_LABEL="v1.3.7"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -540,7 +540,7 @@ launch_gate() { # pkg
   done
 }
 open_one(){ allowed "$1" || return 1; launch_gate "$1"; busy_mark "$1"; hb_install "$1"; grid_slot "$1"; mark_starting "$1"; front_if_alone "$1"; cc_done "$1"
-  root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1' || return 1; { [ "$FRONTED" = 1 ] || home_on_top; } && raise_others "$1"; true; }
+  app_open "$1" || return 1; { [ "$FRONTED" = 1 ] || home_on_top; } && raise_others "$1"; true; }
 # Rejoin = close the clone, put it back in its grid slot, then open it into the server.
 # Opening a link in a clone that is still running skips the grid and the window lands anywhere.
 # The busy mark tells code616's monitor to leave this clone alone meanwhile (no double launch).
@@ -602,7 +602,7 @@ rejoin_one(){ allowed "$1" || return 1; local url="$2"; launch_gate "$1"; busy_m
   grid_slot "$1"; mark_starting "$1"; front_if_alone "$1"   # Termux up first only when no other clone is open
   # open it the normal way first so it takes its grid slot (a link launch skips the window settings), then hand it the link
   cc_done "$1"
-  root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1 || return 1
+  app_open "$1" || return 1
   local i; for i in $(seq 1 20); do root "pidof '$1'" >/dev/null 2>&1 && break; sleep 1; done; sleep 5
   root "am start -a android.intent.action.VIEW -d '$url' -p '$1'" >/dev/null 2>&1; local ok=$?; { [ "$FRONTED" = 1 ] || home_on_top; } && raise_others "$1"; return $ok; }
 # Bring Termux up before a clone opens: the clone then lands on top and Termux stays open right behind it.
@@ -1494,24 +1494,6 @@ door_refresh(){ local p="$1" sdk rev ap
   echo "${p##*.}: updating clone to the floating build (a few min), then signing back in…"
   door_inject "$p" 1 >/dev/null 2>&1; }
 
-# DENG Rejoin floating — step 1 probe. Runs a tiny app_process helper (root) that stands up a private/trusted virtual
-# display and launches one clone onto it, then reports whether the clone actually drew a frame there. That answers the
-# make-or-break question for per-clone floating windows on this cloud phone. Isolated: it doesn't change the farm (it may
-# briefly move the probed clone to the test display; the monitor rejoins it after). Everything lands in the Log.
-float_probe(){ local pkg="${1:-}" p
-  [ ${#APPS[@]} -gt 0 ] || load_apps 2>/dev/null
-  [ -n "$pkg" ] || { for p in "${APPS[@]}"; do is_clone "$p" && { pkg="$p"; break; }; done; }
-  [ -n "$pkg" ] || { echo 'no clone to probe'; return 1; }
-  root "test -x /system/bin/app_process || test -x /system/bin/app_process64" 2>/dev/null || { echo 'app_process missing'; return 1; }
-  curl -fsSL -m 120 "$DOOR_RAW/tools/float-probe.jar" -o "$BASE/float-probe.jar" 2>/dev/null || { dlog 'float: probe fetch failed'; echo 'fetch failed'; return 1; }
-  off_mark "$pkg"; busy_mark "$pkg"
-  dlog "FLOAT probe ${pkg##*.}: can a clone run on its own display here?"
-  { printf '[%s] [float-probe] %s — start\n' "$(date '+%m-%d %H:%M:%S')" "${pkg##*.}"
-    root "CLASSPATH='$BASE/float-probe.jar' app_process /system/bin com.deng.rejoin.Probe '$pkg'" 2>&1 | sed 's/^/    /'
-    printf '[%s] [float-probe] %s — end\n' "$(date '+%m-%d %H:%M:%S')" "${pkg##*.}"
-  } >> "$BASE/agent.log" 2>&1
-  off_clear "$pkg" 2>/dev/null
-  echo "float probe done — check the Log for the [float-probe] result"; }
 door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); still need keytool+apksigner to sign
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
   command -v keytool >/dev/null 2>&1 || pkg install -y openjdk-17 >/dev/null 2>&1
@@ -1728,48 +1710,16 @@ cookie_restore_auto(){
   echo "auto sign-in: signed in $ok of ${#empties[@]} empty clone(s)"
 }
 
-# #4 Freeform-window technique (their windowing trick, done with root). Launch a clone into an OS freeform window and
-# place it at a rect with the window manager, instead of the clone framework's own shared_prefs bounds. Works on any
-# clone and on Android 12, where the framework's own multi-window often misbehaves. Root only turns the knobs on and
-# resizes the task — the TECHNIQUE is the freeform launch, not the root. rect = "left top right bottom" (px), optional.
-freeform_taskid(){ # pkg -> the running task id of this clone (best-effort across ROMs)
-  root "dumpsys activity activities 2>/dev/null" 2>/dev/null | tr -d '\r' \
-    | grep -iE "Task\{|taskId=|packageName=$1|baseActivity=ComponentInfo\{$1/|$1/" \
-    | grep -iB2 "$1" | grep -oE 'taskId=[0-9]+|#[0-9]+' | grep -oE '[0-9]+' | head -1; }
-freeform_open(){
-  local pkg="$1" rect="$2"; allowed "$pkg" || { echo 'unknown clone'; return 1; }
-  is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
-  # make the device honour freeform + resizable windows (the same thing the rival relies on the ROM already having)
-  root "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1; true" >/dev/null 2>&1
-  local act; act=$(root "cmd package resolve-activity --brief '$pkg' 2>/dev/null | tail -1" 2>/dev/null | tr -d '\r')
-  if [[ "$act" == */* ]]; then root "am start --windowingMode 5 -n '$act'" >/dev/null 2>&1
-  else root "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1; fi
-  local i tid=''
-  for i in $(seq 1 15); do root "pidof '$pkg'" >/dev/null 2>&1 && { tid=$(freeform_taskid "$pkg"); [ -n "$tid" ] && break; }; sleep 1; done
-  [ -n "$tid" ] || { echo "${pkg##*.}: launched, but could not read its task id to place it (ROM dumpsys format?)"; return 1; }
-  root "am task $tid resize 5 2>/dev/null; true" >/dev/null 2>&1    # ensure the task is in freeform before resizing
-  if [ -n "$rect" ]; then root "am task $tid resize $rect" >/dev/null 2>&1 || root "wm task-resize $tid $rect" >/dev/null 2>&1; fi
-  echo "${pkg##*.}: freeform window (task $tid)${rect:+ at [$rect]}"
-}
-
-# ---- Floating windows (cfg FLOAT) — the Android-12-safe way to float the clones ----
-# AppCloner's own "Floating app" crashes on Android 12 (bad cast in FloatingApp$2.invoke; the injector neuters it), so instead
-# we put each clone in a real OS FREEFORM window AFTER it has launched normally. The launch / sign-in / Door-inject / join path
-# is NOT touched at all — this only resizes the window of an already-running clone. It runs from a watcher (float_sync) in the
-# main loop, so it floats clones whoever launched them (Start, a website rejoin, or the Termux monitor's auto-rejoin), once per
-# launch. Opt-in: only when FLOAT=1; off = the normal grid, nothing changes. Every step is logged to agent.log with a [float]
-# tag so a test run shows on the website Log / diagnostic exactly what happened on the phone.
-FLOATED="$BASE/.floated"
+# ---- Floating windows ----
+# A clone with no window file of its own (Android 12) is opened as a real Android window (windowing mode 5) in its grid
+# slot, the same way the Termux Start does it; code616 --grid-slot sizes it (am task resize <id> L T R B). Every open and
+# rejoin goes through app_open: the plain launcher way (monkey) always comes back full screen.
 flog(){ printf '[%s] [float] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/agent.log" 2>/dev/null; }
 ANDROID_SDK=""
 android_sdk(){ [ -n "$ANDROID_SDK" ] && { printf '%s' "$ANDROID_SDK"; return; }
   ANDROID_SDK=$(root "getprop ro.build.version.sdk" 2>/dev/null | tr -cd '0-9'); [ -n "$ANDROID_SDK" ] || ANDROID_SDK=0; printf '%s' "$ANDROID_SDK"; }
-# Floating is AUTOMATIC, not a member toggle: on by itself on Android 12+ (SDK 31+), where the clone framework's own window
-# bounds misbehave and the OS freeform window is the fix. Older Android keeps the grid. cfg FLOAT is only a hidden override —
-# set it to 0 to force floating off, 1 to force it on — otherwise the Android version decides.
 FREEFORM_FEAT=""
-has_freeform_feature(){ # true only if the ROM actually ships the freeform window-management feature. Samsung's base A12
-  # reports support=1 but feature=0 (no com.samsung/AOSP freeform renderer), so windows get bounds but are NEVER drawn.
+has_freeform_feature(){ # the ROM ships the freeform feature (without it, enable_freeform_support=1 at boot is enough: seen on the S21 cloud phones)
   [ -n "$FREEFORM_FEAT" ] && { [ "$FREEFORM_FEAT" = 1 ]; return; }
   if root "pm list features 2>/dev/null" 2>/dev/null | grep -q 'freeform_window_management'; then FREEFORM_FEAT=1; else FREEFORM_FEAT=0; fi
   [ "$FREEFORM_FEAT" = 1 ]; }
@@ -1779,90 +1729,22 @@ float_on(){ local f; f=$(cfg_get FLOAT 2>/dev/null)
   # auto ON only where it can actually render: Android 12+ AND the ROM ships the freeform feature. A ROM/launcher that adds
   # PC-style multi-window flips feature to 1, so this turns on by itself once that's in place. cfg FLOAT=1 forces it for tests.
   [ "$(android_sdk)" -ge 31 ] 2>/dev/null && has_freeform_feature; }
-# "L T R B" from the clone's own window prefs (code616 --grid-slot computes & writes it), each parsed by name so order can't
-# swap them; empty if any is missing.
-grid_xywh(){ local p="$1" f="/data/data/$1/shared_prefs/${1}_preferences.xml" L T R B
-  L=$(root "grep -oE 'left\" value=\"[0-9]+' '$f' 2>/dev/null | grep -oE '[0-9]+' | head -1" 2>/dev/null)
-  T=$(root "grep -oE 'top\" value=\"[0-9]+' '$f' 2>/dev/null | grep -oE '[0-9]+' | head -1" 2>/dev/null)
-  R=$(root "grep -oE 'right\" value=\"[0-9]+' '$f' 2>/dev/null | grep -oE '[0-9]+' | head -1" 2>/dev/null)
-  B=$(root "grep -oE 'bottom\" value=\"[0-9]+' '$f' 2>/dev/null | grep -oE '[0-9]+' | head -1" 2>/dev/null)
-  [[ "$L" =~ ^[0-9]+$ ]] && [[ "$T" =~ ^[0-9]+$ ]] && [[ "$R" =~ ^[0-9]+$ ]] && [[ "$B" =~ ^[0-9]+$ ]] && printf '%s %s %s %s' "$L" "$T" "$R" "$B"; }
-# Put one already-running clone into a freeform window at its grid rect. Safe to run backgrounded; never relaunches the clone.
-# Tile for one clone when the grid left no rect in prefs (the A12 case): screen WxH, this clone's fixed slot (idx of n) →
-# "L T R B". Column-major grid, cols from COLS (0 = auto by count), so each clone always lands in the same place.
-float_tile(){ local idx="$1" n="$2" w="$3" h="$4" cols rows col row tw th
-  [[ "$idx" =~ ^[0-9]+$ ]] && [[ "$n" =~ ^[0-9]+$ ]] && [[ "$w" =~ ^[0-9]+$ ]] && [[ "$h" =~ ^[0-9]+$ ]] || return 1
-  [ "$n" -ge 1 ] || return 1
-  cols=$(cfg_num COLS 0); [ "$cols" -ge 1 ] 2>/dev/null || { if [ "$n" -le 1 ]; then cols=1; elif [ "$n" -le 4 ]; then cols=2; else cols=3; fi; }
-  [ "$cols" -le "$n" ] || cols="$n"
-  rows=$(( (n + cols - 1) / cols )); col=$(( idx % cols )); row=$(( idx / cols )); tw=$(( w / cols )); th=$(( h / rows ))
-  printf '%s %s %s %s' "$(( col*tw ))" "$(( row*th ))" "$(( col*tw + tw ))" "$(( row*th + th ))"; }
-float_place(){ local p="$1" idx="${2:-0}" n="${3:-1}" i tid rect sz w h bounds act; allowed "$p" || return 1
-  flog "${p##*.}: start — Floating is ON (slot ${idx} of ${n})"
-  root "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1; true" >/dev/null 2>&1
-  flog "${p##*.}: freeform globals set (enable_freeform_support=1, force_resizable_activities=1)"
-  sz=$(root 'wm size' 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${sz%x*}; h=${sz#*x}; flog "${p##*.}: screen ${sz:-unknown}"
-  # prefer the grid's own rect, but on A12 the prefs are usually absent — then compute a tile from the screen and this slot
-  [ -f "$HOME/code616.sh" ] && { timeout 20 bash "$HOME/code616.sh" --grid-slot "$p" </dev/null >/dev/null 2>&1 || true; }
-  rect=$(grid_xywh "$p")
-  if [ -n "$rect" ]; then flog "${p##*.}: using grid rect [$rect]"
-  elif [[ "$w" =~ ^[0-9]+$ ]] && [[ "$h" =~ ^[0-9]+$ ]]; then rect=$(float_tile "$idx" "$n" "$w" "$h"); flog "${p##*.}: no grid prefs → computed tile [$rect] (${n} clones across ${w}x${h})"
-  else flog "${p##*.}: no grid rect and no screen size — cannot position"; fi
-  for i in $(seq 1 20); do root "pidof '$p'" >/dev/null 2>&1 && { tid=$(freeform_taskid "$p"); [ -n "$tid" ] && break; }; sleep 1; done
-  if [ -z "$tid" ]; then flog "${p##*.}: FAILED — no running task id after 20s (clone not up, crashed, or dumpsys format differs on this ROM)"; return 1; fi
-  flog "${p##*.}: task id = $tid"
-  # The ROM refused am/wm resize on the last build because the task was still FULL-SCREEN — a full-screen task isn't
-  # resizable. So first switch the clone into a real freeform window the way the rival does: relaunch its own activity in
-  # windowing-mode 5, reordering to front + single-top so Roblox is NOT recreated (the running game instance is kept).
-  act=$(root "cmd package resolve-activity --brief '$p' 2>/dev/null | tail -1" 2>/dev/null | tr -d '\r')
-  if [ -n "$act" ] && [[ "$act" == */* ]]; then
-    root "am start -n '$act' --windowingMode 5 --activity-reorder-to-front --activity-single-top" >/dev/null 2>&1
-    flog "${p##*.}: switched task to freeform (am start --windowingMode 5 reorder, $act)"; sleep 1
-  else flog "${p##*.}: could not resolve the clone's activity to switch it to freeform (got '${act:-}')"; fi
-  if [ -n "$rect" ]; then
-    if root "am task $tid resize $rect" >/dev/null 2>&1; then flog "${p##*.}: am task $tid resize [$rect] — ok"
-    elif root "wm task-resize $tid $rect" >/dev/null 2>&1; then flog "${p##*.}: wm task-resize [$rect] — ok (am resize failed)"
-    else flog "${p##*.}: WARNING — resize to [$rect] STILL refused after the freeform switch (am task + wm task-resize both failed)"; fi
-    # read back where it actually landed, so a test shows if the resize took
-    bounds=$(root "dumpsys activity activities 2>/dev/null | grep -A6 -iE '#$tid |taskId=$tid' | grep -oiE 'bounds=\[[0-9,-]+\]\[[0-9,-]+\]|Bounds=Rect\([^)]*\)' | head -1" 2>/dev/null)
-    flog "${p##*.}: window bounds now = ${bounds:-<could not read back>}"
-  fi
-  flog "${p##*.}: done"; }
-# Watcher: once per clone launch, float every running clone when FLOAT is on. Tracks the pid so a clone is floated once and a
-# window the member moved by hand is left alone; clears the marks (and does nothing) when Floating is off.
-# ---- Lynx-style mirror (step 2): each clone in its own always-on-top overlay window, backed by a trusted virtual display
-# (Mirror app_process helper, root). This is the path that works where OS freeform is refused (this cloud phone) and the
-# clones carry no AppCloner floating layer. Every step lands in the Log with a [mirror]/[DENGMIRROR] tag. ----
-MIRROR_PID="$BASE/.mirror.pid"
-mirror_running(){ local pid; pid=$(cat "$MIRROR_PID" 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }
-mirror_stop(){ local pid; pid=$(cat "$MIRROR_PID" 2>/dev/null); [ -n "$pid" ] && kill "$pid" 2>/dev/null; root "pkill -f com.deng.rejoin.Mirror" 2>/dev/null; rm -f "$MIRROR_PID" 2>/dev/null; }
-mirror_start(){ local st="$1" pkgs cols sz w h
-  root "test -x /system/bin/app_process || test -x /system/bin/app_process64" 2>/dev/null || { flog "mirror: app_process missing on this ROM"; return 1; }
-  curl -fsSL -m 120 "$DOOR_RAW/tools/float-probe.jar" -o "$BASE/float-probe.jar" 2>/dev/null || { flog "mirror: jar fetch failed"; return 1; }
-  pkgs=$(jq -r '[.list[]?|select(.running==true)|.pkg]|join(",")' <<<"$st" 2>/dev/null)
-  [ -n "$pkgs" ] || { flog "mirror: no running clone to show yet"; return 1; }
-  cols=$(cfg_num COLS 0); [ "$cols" -ge 1 ] 2>/dev/null || cols=2
-  sz=$(root 'wm size' 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${sz%x*}; h=${sz#*x}
-  [[ "$w" =~ ^[0-9]+$ ]] || w=720; [[ "$h" =~ ^[0-9]+$ ]] || h=1280
-  mirror_stop
-  flog "mirror: starting — clones=[$pkgs] cols=$cols screen=${w}x${h}"
-  { printf '[%s] [mirror] start clones=[%s] cols=%s screen=%sx%s\n' "$(date '+%m-%d %H:%M:%S')" "$pkgs" "$cols" "$w" "$h"
-    root "CLASSPATH='$BASE/float-probe.jar' app_process /system/bin com.deng.rejoin.Mirror '$pkgs' '$cols' '$w' '$h'" 2>&1 | sed 's/^/    /'
-    printf '[%s] [mirror] helper exited\n' "$(date '+%m-%d %H:%M:%S')"
-  } >> "$BASE/agent.log" 2>&1 &
-  echo $! > "$MIRROR_PID"; }
-# Watcher: when Floating is on, keep one mirror running for the current set of running clones — restart it only if that set
-# changed or the helper died. When Floating is off, stop it. (Replaces the old freeform resize this ROM refused.)
-float_sync(){ local st="$1" pkgs last
-  if ! float_on; then mirror_stop; [ -d "$FLOATED" ] && rm -f "$FLOATED"/* 2>/dev/null; return 0; fi
-  [ -f "$BASE/.mirror.refused" ] && return 0
-  if grep -q 'DENGMIRROR\].*addView FAILED' "$BASE/agent.log" 2>/dev/null; then : > "$BASE/.mirror.refused"; mirror_stop; flog "mirror: this ROM refuses the overlay — helper stopped for good"; return 0; fi
-  pkgs=$(jq -r '[.list[]?|select(.running==true)|.pkg]|sort|join(",")' <<<"$st" 2>/dev/null)
-  [ -n "$pkgs" ] || return 0
-  mkdir -p "$FLOATED"; last=$(cat "$FLOATED/.set" 2>/dev/null)
-  [ "$last" = "$pkgs" ] && return 0   # one attempt per clone-set — don't re-run every loop if the helper exited (root overlay is refused on this ROM; the installed helper app is the fix)
-  printf '%s' "$pkgs" > "$FLOATED/.set"
-  mirror_start "$st"; }
+FF_SUP=''
+ff_win(){ # should this clone open as an Android window?
+  { [ "$(cfg_num GRID_ON 0)" = 1 ] || [ "$(cfg_get FLOAT)" = 1 ]; } && [ ! -f "$FULLD/$1" ] && [ "$(android_sdk)" -ge 29 ] || return 1
+  if [ -z "$FF_SUP" ]; then
+    if [ "$(root 'settings get global enable_freeform_support' 2>/dev/null | tr -d '\r')" = 1 ] || has_freeform_feature; then FF_SUP=1
+    elif [ "$(cfg_get FLOAT)" = 1 ]; then FF_SUP=0; root "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1" >/dev/null 2>&1
+      flog "windows switched on in Android: they work after this cloud phone is restarted once"
+    else FF_SUP=0; fi; fi
+  [ "$FF_SUP" = 1 ] && ! root "grep -q 'left\" value=' '/data/data/$1/shared_prefs/$1_preferences.xml'" >/dev/null 2>&1; }
+ff_state(){ root 'dumpsys activity activities' 2>/dev/null | awk -v p=":$1 " '/Task\{/{on=index($0" ",p)>0} on' | grep -oE 'mode=[a-z]+|mBounds=Rect\([^)]*\)|bounds=\[[^]]*\]\[[^]]*\]' | awk '!s[$0]++' | head -3 | tr '\n' ' '; }
+app_open(){ local c; if ff_win "$1"; then
+    c=$(root "cmd package resolve-activity --brief -c android.intent.category.LAUNCHER '$1'" 2>/dev/null | tail -1 | tr -d '\r')
+    if [[ "$c" == */* ]]; then root "am start --windowingMode 5 -n '$c'" >/dev/null 2>&1
+      ( sleep 14; [ -f "$TOOL" ] && timeout 20 bash "$TOOL" --grid-slot "$1" </dev/null; flog "${1##*.}: window $(ff_state "$1")" ) >/dev/null 2>&1 &
+      return 0; fi; fi
+  root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1'; }
 
 run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
@@ -1903,6 +1785,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # Auto private server: get every clone's own link BEFORE anything opens, so the Termux Start opens it straight in
                # there (cached afterwards: only the first Start pays these few seconds). Empty clones are skipped by auto_ps.
                [ "$(cfg_num AUTOPS 0)" = 1 ] && for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] || { is_clone "$p" && want_url "$p" >/dev/null 2>&1; }; done
+               root "pkill -f '[c]om.deng.rejoin.Mirror'" >/dev/null 2>&1   # idle helper left by v1.3.2-1.3.5 (~125 MB)
                optimize_device   # free RAM/CPU for the clones (animations off + kill cached background apps) on every Start
                start_busy && start_cut   # a Start already opening clones in the background: cut it, this press starts fresh
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
@@ -2023,8 +1906,6 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     door_inject) door_inject "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;          # EXPERIMENTAL: build+install the injected clone for one package
     door_bake) door_bake "$(jq -r '.pkg // "com.roblox.client"' <<<"$pl")"; return $?;;  # bake the Door into base Roblox → Download, for the user to clone in AppCloner
     door_test) door_test; return $?;;  # TEST: inject one clone + capture Byfron reaction
-    float_probe) float_probe "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;  # DENG Rejoin floating: step-1 capability probe
-    freeform_open) local fpkg frect; fpkg=$(jq -r '.pkg // empty' <<<"$pl"); frect=$(jq -r '.rect // empty' <<<"$pl"); freeform_open "$fpkg" "$frect"; return $?;;   # EXPERIMENTAL
     delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     install_apk) ( apk_job "$pl" ) >/dev/null 2>&1 & echo 'install started'; return 0;;
     start_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; is_clone "$pkg" && door_refresh "$pkg"   # rebuild if the injector is newer than this clone's door
@@ -2993,13 +2874,13 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
   echo "grid on    : $(cfg_num GRID_ON 0)   columns: $(cfg_num COLS 0)   orient: $(cfg_num ORIENT 0)   min window dp: $(cfg_num MINDP 0)"
   echo "screen     : $(root 'wm size' 2>/dev/null | tr '\n' ' ')/ $(root 'wm density' 2>/dev/null | tr '\n' ' ')"
   echo "freeform   : support=$(root 'settings get global enable_freeform_support' 2>/dev/null)  force_resizable=$(root 'settings get global force_resizable_activities' 2>/dev/null)  feature=$(root 'pm list features' 2>/dev/null | grep -c freeform_window_management)"
-  local acts; acts=$(root 'dumpsys activity activities' 2>/dev/null | grep -E 'Task\{|mode=|windowingMode=|bounds=' | head -n 600)
+  local acts; acts=$(root 'dumpsys activity activities' 2>/dev/null | grep -E 'Task\{|mode=|windowingMode=|bounds=|mBounds=' | head -n 900)
   for p in $(root 'pm list packages' 2>/dev/null | sed -n 's/^package://p' | grep -E '^com\.(moons|luarm)\.' | sort -u); do
     case " $seen_w " in *" $p "*) continue;; esac; seen_w="$seen_w $p"
     f="/data/data/$p/shared_prefs/${p}_preferences.xml"
     echo "--- $p : $(root "[ -f '$f' ] && echo 'window prefs file' || echo 'NO window prefs file'" 2>/dev/null) ---"
     root "grep -oE '<[a-z]+ name=\"(left|top|right|bottom|[A-Za-z_]*([Ff]loat|[Ww]indow|[Ss]ize|[Ww]idth|[Hh]eight)[A-Za-z_]*)\"[^>]*>' '$f'" 2>/dev/null | head -n 12 | sed 's/^/  /'
-    printf '%s\n' "$acts" | awk -v p="$p" '/Task\{/{on=index($0,p)>0} on' | grep -oE '(mode=[a-z]+|windowingMode=[0-9a-z]+|bounds=\[[^]]*\]\[[^]]*\]|mBounds=Rect\([^)]*\))' | head -n 4 | tr '\n' ' ' | sed 's/^/  task: /'; echo
+    printf '%s\n' "$acts" | awk -v p="$p" '/Task\{/{on=index($0,p)>0} on' | grep -oE '(mode=[a-z]+|windowingMode=[0-9a-z]+|bounds=\[[^]]*\]\[[^]]*\]|mBounds=Rect\([^)]*\))' | awk '!s[$0]++' | head -n 6 | tr '\n' ' ' | sed 's/^/  task: /'; echo
   done
   echo "grid lines in the Termux log:"; grep -hE 'Grid|grid|Skip: |XML|floating' "$L"/*.log 2>/dev/null | tail -n 15 | sed 's/^/  /'
   echo; echo "===== INVENTORY ====="
@@ -3392,7 +3273,6 @@ loop(){
     api POST /api/device/heartbeat "$(jq -nc --argjson s "$st" --argjson d "$(door_json)" '{status:$s,door:$d}')"; body=$RESP
     door_tick "$body"
     clone_maint "$st"   # captcha unsolved too long → Standby+inform; 529 / join-error dialog → tap Coba Lagi (only while the monitor is on)
-    float_sync "$st"    # Floating windows (cfg FLOAT): once per launch, put each running clone in an OS freeform window
     if [ "$HTTP" = 401 ]; then
       say 'Phone session ended (password changed?). Re-joining with the start deng login...'
       DEVICE_TOKEN=''; save_conf; ensure_linked; continue
@@ -3453,7 +3333,6 @@ main(){
     --restore)  load_conf 2>/dev/null; load_apps 2>/dev/null; exec_map 2>/dev/null; cookie_restore "$2" "$(_arg_or_file "$3")"; exit $?;;
     --uirejoin) load_conf 2>/dev/null; load_apps 2>/dev/null; exec_map 2>/dev/null; ui_reconnect "$2"; exit $?;;
     --restore-auto) load_conf 2>/dev/null; cookie_restore_auto; exit $?;;
-    --freeform) load_conf 2>/dev/null; load_apps 2>/dev/null; exec_map 2>/dev/null; freeform_open "$2" "${3:+$3 $4 $5 $6}"; exit $?;;
   esac
   load_conf
   SERVER=$(launcher_server)          # always the same server as `start deng`
