@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-46"
-AGENT_LABEL="v1.2.6"
+AGENT_VERSION="2026.12.25-47"
+AGENT_LABEL="v1.2.7"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -734,7 +734,10 @@ auto_ps(){ local pkg="$1" place="$2"
   : > "$nf"; pslog "${pkg##*.}: no private server (create: $(printf '%s' "$resp" | tr -d '\n' | cut -c1-140)) -> random public server"; return 0; }
 want_url(){ local pkg="$1" t; t=$(want_target "$pkg")
   [ "$(cfg_num AUTOPS 0)" = 1 ] || rm -f "$PS_CACHE"/*.nofree2.* 2>/dev/null   # off: forget 'no free server', next time on asks again
-  if [ "$(cfg_num AUTOPS 0)" = 1 ] && [ "${t#ps|}" = "$t" ]; then   # on, and target is NOT already a private server
+  # Auto-PS must NOT override a usable private-server link the member already assigned. A saved /share link (new form)
+  # canon's to a share_links deep link — if the target is already that, keep it and skip auto-PS entirely (this was the
+  # "it joined public without using my link" case: auto-PS created its own server and clobbered the assigned link).
+  if [ "$(cfg_num AUTOPS 0)" = 1 ] && [ "${t#ps|}" = "$t" ] && ! [[ "$(canon_url "$t" 2>/dev/null)" =~ ^roblox://navigation/share_links\?code= ]]; then   # on, target not already a private server
     local place=""; case "$t" in pj\|*) place=${t#pj|}; place=${place%%|*};; esac
     [ -n "$place" ] || place=$(cfg_get PLACE_ID)
     local ap; ap=$(auto_ps "$pkg" "$place")
@@ -1465,25 +1468,25 @@ door_stale(){ local p="$1" r
 # Called at the top of every Start path: if the clone's door is behind, force-rebuild it with the current injector BEFORE
 # it launches, so an injector fix rolls out on the next Start. A rebuild reinstalls the clone (its session resets), so the
 # normal Start auto-sign-in brings it back from the bank. No-op unless auto-inject is on and the clone is actually stale.
-door_refresh(){ local p="$1" sdk rev
+door_refresh(){ local p="$1" sdk rev ap
   [ "$(cfg_num INJECT 1)" = 1 ] || return 0
   is_clone "$p" || return 0
-  sdk=$(android_sdk)
-  # Below Android 12 the floating fix isn't in play — only make sure the Door is present for sign-in.
-  if [ "${sdk:-0}" -lt 31 ] 2>/dev/null; then door_injected "$p" || door_inject "$p" >/dev/null 2>&1; return 0; fi
-  # Android 12+: every clone must carry the CURRENT injector (rev $INJECTOR_REV) so the floating fix is baked in.
-  if door_injected "$p"; then
-    rev=$(cat "$BASE/door/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -ge "$INJECTOR_REV" ] 2>/dev/null && return 0   # already current — nothing to do
+  # Missing Door → inject it (needed for sign-in). This is the only case where we touch a clone that isn't already injected.
+  door_injected "$p" || { door_inject "$p" >/dev/null 2>&1; return 0; }
+  # Already injected: NEVER reinstall a working, signed-in clone unless rebuilding actually buys something. The only reason
+  # to rebuild is the A12 floating fix — and that only matters if this clone ACTUALLY carries AppCloner's floating runtime
+  # (assets/natives_sec_blob.dat). Clones cloned without "Floating app" have nothing to float, so reinstalling them would
+  # just sign them out for nothing (the litesc churn). Gate on it, and stamp rev so we don't re-check every Start.
+  sdk=$(android_sdk); [ "${sdk:-0}" -ge 31 ] 2>/dev/null || { printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$p.rev" 2>/dev/null; return 0; }
+  rev=$(cat "$BASE/door/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -ge "$INJECTOR_REV" ] 2>/dev/null && return 0
+  [ -s "$BASE/door/orig/$p.apk" ] || { printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$p.rev" 2>/dev/null; return 0; }
+  ap=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1)
+  if [ -z "$ap" ] || ! root "unzip -l '$ap' 2>/dev/null | grep -q 'natives_sec_blob\.dat'" 2>/dev/null; then
+    printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$p.rev" 2>/dev/null; return 0   # no floating runtime → nothing to fix; mark current, don't reinstall
   fi
-  if [ -s "$BASE/door/orig/$p.apk" ]; then          # we have the clean original → rebuild to the current rev (covers stale AND lost-marker clones)
-    dlog "${p##*.}: A12 — rebuilding to injector rev $INJECTOR_REV (floating fix) before launch…"
-    echo "${p##*.}: updating clone to the floating build (a few min), then signing back in…"
-    door_inject "$p" 1 >/dev/null 2>&1
-  elif ! door_injected "$p"; then                   # no clean original and no Door yet → inject fresh from the installed apk
-    dlog "${p##*.}: A12 — injecting (no Door yet)…"
-    echo "${p##*.}: building the floating clone (a few min)…"
-    door_inject "$p" >/dev/null 2>&1
-  fi; }
+  dlog "${p##*.}: A12 floating clone — rebuilding to injector rev $INJECTOR_REV before launch…"
+  echo "${p##*.}: updating clone to the floating build (a few min), then signing back in…"
+  door_inject "$p" 1 >/dev/null 2>&1; }
 door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); still need keytool+apksigner to sign
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
   command -v keytool >/dev/null 2>&1 || pkg install -y openjdk-17 >/dev/null 2>&1
@@ -2603,7 +2606,10 @@ cap_check(){
   fi
   mkdir -p "$CAPD" 2>/dev/null
   # this launch only: the clone's newest log file, and only if it was written after the clone started
-  hit=$(root "f=\$(ls -t /data/data/$pkg/files/appData/logs/*.log /data/data/$pkg/files/appData/logs/*.txt 2>/dev/null | head -1); [ -n \"\$f\" ] && [ \"\$(stat -c %Y \"\$f\" 2>/dev/null || echo 0)\" -ge $since ] && grep -iE '$CAP_RE' \"\$f\" 2>/dev/null | tail -n 2" 2>/dev/null)
+  # A challenge that the clone already CLEARED (challengeCompleted) or that Roblox dismissed (challengeInvalidated/Abandoned)
+  # is not an active captcha — those lines still contain the captcha words, so exclude them or a solved captcha lingers as
+  # a false CAPTCHA state (the litesc "CAPTCHA with no captcha" bug).
+  hit=$(root "f=\$(ls -t /data/data/$pkg/files/appData/logs/*.log /data/data/$pkg/files/appData/logs/*.txt 2>/dev/null | head -1); [ -n \"\$f\" ] && [ \"\$(stat -c %Y \"\$f\" 2>/dev/null || echo 0)\" -ge $since ] && grep -iE '$CAP_RE' \"\$f\" 2>/dev/null | grep -ivE 'challenge(Completed|Invalidated|Abandoned|Dismissed|Cancelled|Canceled)' | tail -n 2" 2>/dev/null)
   if [ -z "$hit" ]; then printf '%s 0 %s\n' "$now" "$since" > "$f" 2>/dev/null; return 1; fi
   printf '%s 1 %s\n' "$now" "$since" > "$f" 2>/dev/null
   # proof for the report: the matching log lines, cut short, with anything token-like blanked out (never a cookie)
