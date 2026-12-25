@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-45"
-AGENT_LABEL="v1.2.5"
+AGENT_VERSION="2026.12.25-46"
+AGENT_LABEL="v1.2.6"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1465,13 +1465,25 @@ door_stale(){ local p="$1" r
 # Called at the top of every Start path: if the clone's door is behind, force-rebuild it with the current injector BEFORE
 # it launches, so an injector fix rolls out on the next Start. A rebuild reinstalls the clone (its session resets), so the
 # normal Start auto-sign-in brings it back from the bank. No-op unless auto-inject is on and the clone is actually stale.
-door_refresh(){ local p="$1" old
+door_refresh(){ local p="$1" sdk rev
   [ "$(cfg_num INJECT 1)" = 1 ] || return 0
-  door_stale "$p" || return 0
-  old=$(cat "$BASE/door/inj/$p.rev" 2>/dev/null)
-  dlog "${p##*.}: injector updated (rev ${old:-?}→$INJECTOR_REV) — rebuilding before launch…"
-  echo "${p##*.}: injector updated — rebuilding clone (a few min), then signing back in…"
-  door_inject "$p" 1 >/dev/null 2>&1; }
+  is_clone "$p" || return 0
+  sdk=$(android_sdk)
+  # Below Android 12 the floating fix isn't in play — only make sure the Door is present for sign-in.
+  if [ "${sdk:-0}" -lt 31 ] 2>/dev/null; then door_injected "$p" || door_inject "$p" >/dev/null 2>&1; return 0; fi
+  # Android 12+: every clone must carry the CURRENT injector (rev $INJECTOR_REV) so the floating fix is baked in.
+  if door_injected "$p"; then
+    rev=$(cat "$BASE/door/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -ge "$INJECTOR_REV" ] 2>/dev/null && return 0   # already current — nothing to do
+  fi
+  if [ -s "$BASE/door/orig/$p.apk" ]; then          # we have the clean original → rebuild to the current rev (covers stale AND lost-marker clones)
+    dlog "${p##*.}: A12 — rebuilding to injector rev $INJECTOR_REV (floating fix) before launch…"
+    echo "${p##*.}: updating clone to the floating build (a few min), then signing back in…"
+    door_inject "$p" 1 >/dev/null 2>&1
+  elif ! door_injected "$p"; then                   # no clean original and no Door yet → inject fresh from the installed apk
+    dlog "${p##*.}: A12 — injecting (no Door yet)…"
+    echo "${p##*.}: building the floating clone (a few min)…"
+    door_inject "$p" >/dev/null 2>&1
+  fi; }
 door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); still need keytool+apksigner to sign
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
   command -v keytool >/dev/null 2>&1 || pkg install -y openjdk-17 >/dev/null 2>&1
@@ -1518,8 +1530,8 @@ door_inject(){
   [ -s "$D/smali.jar" ]   || curl -fsSL -m 180 "$DOOR_RAW/tools/smali.jar"   -o "$D/smali.jar"   2>/dev/null || { dlog 'fetch smali failed'; echo fail; return 1; }
   # Source apk: the cached CLEAN original when rebuilding an injected clone; otherwise pull the installed clone — and if
   # that pulled clone is not yet injected it IS the clean original, so cache it for a future rebuild.
-  if door_injected "$pkg" && [ -s "$D/orig/$pkg.apk" ]; then
-    cp "$D/orig/$pkg.apk" "$W/in.apk" 2>/dev/null
+  if [ -s "$D/orig/$pkg.apk" ] && { [ "$force" = 1 ] || door_injected "$pkg"; }; then
+    cp "$D/orig/$pkg.apk" "$W/in.apk" 2>/dev/null   # force rebuild (or rebuild of an injected clone) always starts from the CLEAN original
   else
     local ap; ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1)
     [ -n "$ap" ] || { dlog "${pkg##*.}: apk path not found"; echo fail; return 1; }
