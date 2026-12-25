@@ -191,13 +191,75 @@ def defloat_dex(data):
     b[8:12] = struct.pack('<I', _zlib.adler32(bytes(b[12:])) & 0xffffffff)
     return bytes(b)
 
-def build(in_apk, out_apk, dex_path, pkg):
-    patched = None
+# ---- HOOK MODE: run the Door from INSIDE Roblox's own AppAssetsContentProvider.onCreate, so the manifest is NEVER
+# touched (stays byte-identical to the original — no added <provider>, no new authority). We disassemble the one dex
+# that holds that class, splice a 3-line call into onCreate, reassemble it, and append our helper dex (the static run()).
+HOST_CLASS = "AppAssetsContentProvider"           # Roblox's own early content provider (onCreate runs before login)
+HOOK_CLASS = "com.moons.core.InitProvider"        # our helper (in the appended dex); static run(Context) installs the cookie
+import re as _re, os as _os, subprocess as _sub
+
+def _assets_dex_name(in_apk):
+    with zipfile.ZipFile(in_apk) as z:
+        for n in z.namelist():
+            if n == "classes.dex" or (n.startswith("classes") and n.endswith(".dex") and n[7:-4].isdigit()):
+                if HOST_CLASS.encode() in z.read(n):
+                    return n
+    return None
+
+def _hook_smali(text):
+    # inject the call right after the method's `.registers N` line (N>=2 so v0 is a free local). Keep the body as-is.
+    cls = _re.search(r'^\.class[^\n]*\s(L[^\s;]+;)\s*$', text, _re.M)
+    cm = _re.search(r'(\.method public onCreate\(\)Z\n\s*\.registers (\d+)\n)', text)
+    if not cls or not cm or int(cm.group(2)) < 2:
+        return None
+    call = ("\n    invoke-virtual {p0}, %s->getContext()Landroid/content/Context;\n\n"
+            "    move-result-object v0\n\n"
+            "    invoke-static {v0}, L%s;->run(Landroid/content/Context;)V\n\n"
+            % (cls.group(1), HOOK_CLASS.replace('.', '/')))
+    return text[:cm.end()] + call + text[cm.end():]
+
+def _patch_assets_dex(dex_bytes, tools_dir, work):
+    """Disassemble the dex, hook onCreate, reassemble. Returns new dex bytes, or None if the shape is unexpected."""
+    bak = _os.path.join(tools_dir, "baksmali.jar"); sm = _os.path.join(tools_dir, "smali.jar")
+    din = _os.path.join(work, "host.dex"); open(din, "wb").write(dex_bytes)
+    smdir = _os.path.join(work, "sm"); outdex = _os.path.join(work, "host_patched.dex")
+    env = dict(_os.environ); env.pop("CLASSPATH", None)
+    _sub.check_call(["java", "-jar", bak, "d", din, "-o", smdir], env=env,
+                    stdout=open(_os.path.join(work, "bak.log"), "w"), stderr=_sub.STDOUT)
+    tgt = None
+    for root, _dirs, files in _os.walk(smdir):
+        if (HOST_CLASS + ".smali") in files:
+            tgt = _os.path.join(root, HOST_CLASS + ".smali"); break
+    if not tgt:
+        return None
+    hooked = _hook_smali(open(tgt).read())
+    if hooked is None:
+        return None
+    open(tgt, "w").write(hooked)
+    _sub.check_call(["java", "-jar", sm, "a", smdir, "-o", outdex], env=env,
+                    stdout=open(_os.path.join(work, "sm.log"), "w"), stderr=_sub.STDOUT)
+    return open(outdex, "rb").read()
+
+def build(in_apk, out_apk, dex_path, pkg, tools_dir=None):
+    # already injected? our helper class descriptor (dex stores it slash-form, e.g. Lcom/moons/core/InitProvider;) is in
+    # one of the dexes — the helper dex and the hooked onCreate both carry it. Guards against a double-hook on re-inject.
+    hook_desc = ("L" + HOOK_CLASS.replace('.', '/') + ";").encode()
     with zipfile.ZipFile(in_apk) as zf:
-        patched = patch_manifest(zf.read("AndroidManifest.xml"), pkg)
-    if patched is None:
-        print("ALREADY_INJECTED"); return 2
-    dex = open(dex_path, "rb").read()
+        for n in zf.namelist():
+            if n.endswith(".dex") and hook_desc in zf.read(n):
+                print("ALREADY_INJECTED"); return 2
+    assets_dex = _assets_dex_name(in_apk)
+    if not assets_dex:
+        print("FAIL: %s not found in any dex" % HOST_CLASS); return 1
+    if not tools_dir:
+        tools_dir = _os.path.dirname(_os.path.abspath(dex_path))
+    import tempfile
+    work = tempfile.mkdtemp(prefix="denghook_")
+    with zipfile.ZipFile(in_apk) as zf:
+        hooked_bytes = _patch_assets_dex(zf.read(assets_dex), tools_dir, work)
+    if hooked_bytes is None:
+        print("FAIL: could not hook %s.onCreate (unexpected method shape)" % HOST_CLASS); return 1
+    dex = open(dex_path, "rb").read()      # our helper dex (static run)
     entries = raw_entries(in_apk)
 
     out = io.BytesIO()
@@ -236,7 +298,7 @@ def build(in_apk, out_apk, dex_path, pkg):
             maxn = max(maxn, int(nm[7:-4]))
     dex_name = "classes%d.dex" % (maxn + 1)
 
-    done_manifest = False; defloated = False
+    defloated = False
     srczip = zipfile.ZipFile(in_apk)
     for zi, data in entries:
         n = zi.filename
@@ -245,19 +307,16 @@ def build(in_apk, out_apk, dex_path, pkg):
             continue
         if n == dex_name:
             raise SystemExit("source already has " + dex_name + " (dex count changed?) — rerun")
-        if n == "AndroidManifest.xml":
-            add("AndroidManifest.xml", patched, prefer_store=False); done_manifest = True; continue
-        # the dex that loads AppCloner's FloatingApp gets the floating neuter (one dex in the clone); needs the decompressed
-        # bytes, so read it through zipfile and re-add recompressed. Every other dex is copied verbatim.
+        # AndroidManifest.xml is copied VERBATIM — hook mode never touches it (that's the whole point).
         if (n == "classes.dex" or (n.startswith("classes") and n.endswith(".dex") and n[7:-4].isdigit())):
-            fixed = defloat_dex(srczip.read(n))
+            if n == assets_dex:
+                add(n, hooked_bytes, prefer_store=False); continue        # the onCreate-hooked dex
+            fixed = defloat_dex(srczip.read(n))                           # the AppCloner FloatingApp neuter (other clones)
             if fixed is not None:
                 add(n, fixed, prefer_store=False); defloated = True; continue
-        # copy verbatim (preserve original compression + bytes)
+        # copy verbatim (preserve original compression + bytes), manifest included
         write_entry(n, data, zi.compress_type, zi.CRC, zi.file_size)
-    if not done_manifest:
-        raise SystemExit("AndroidManifest.xml not found in source")
-    add(dex_name, dex, prefer_store=False)
+    add(dex_name, dex, prefer_store=False)      # our helper dex (static run)
 
     # central directory
     cd_off = out.tell()
@@ -269,10 +328,13 @@ def build(in_apk, out_apk, dex_path, pkg):
     eocd = struct.pack("<IHHHHIIH", 0x06054b50, 0, 0, len(central), len(central), cd_size, cd_off, 0)
     out.write(eocd)
     open(out_apk, "wb").write(out.getvalue())
-    print("INJECTED %d entries -> %s (%d bytes)%s" % (len(central), out_apk, out.tell(), " [floating neutered]" if defloated else " [no floating feature found]"))
+    print("INJECTED %d entries -> %s (%d bytes) [hooked %s.onCreate, manifest untouched]%s"
+          % (len(central), out_apk, out.tell(), HOST_CLASS, " [floating neutered]" if defloated else ""))
     return 0
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
-        print("usage: dengject.py <in.apk> <out.apk> <classes6.dex> <package>"); sys.exit(1)
-    sys.exit(build(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]))
+    # <in.apk> <out.apk> <helper.dex> <package> [tools_dir with baksmali.jar/smali.jar]
+    if len(sys.argv) not in (5, 6):
+        print("usage: dengject.py <in.apk> <out.apk> <helper.dex> <package> [tools_dir]"); sys.exit(1)
+    td = sys.argv[5] if len(sys.argv) == 6 else None
+    sys.exit(build(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], td))

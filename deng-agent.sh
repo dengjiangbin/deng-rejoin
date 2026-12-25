@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-30"
-AGENT_LABEL="v1.1.0"
+AGENT_VERSION="2026.12.25-31"
+AGENT_LABEL="v1.1.1"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1406,7 +1406,14 @@ _arg_or_file(){ case "$1" in @*) cat "${1#@}" 2>/dev/null;; *) printf '%s' "$1";
 # runs once per clone; door_injected() is true afterwards so it is skipped.
 DOOR_RAW="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main"
 dlog(){ printf '[%s]   door: %s\n' "$(date '+%m-%d %H:%M:%S')" "$1" >> "$BASE/agent.log" 2>/dev/null; }
-door_injected(){ root "dumpsys package '$1' 2>/dev/null" 2>/dev/null | grep -q "$1\.coreinit"; }
+# Hook mode leaves the manifest byte-identical to the original, so there's nothing in dumpsys to grep. We instead keep a
+# marker holding the injected clone's apk path; a reinstall (clean apk) changes that path, so the marker self-invalidates
+# and the clone is correctly seen as un-injected. Written on a successful inject (below).
+door_injected(){ local p="$1" mk="$BASE/door/inj/$p" cur
+  [ -s "$mk" ] || return 1
+  cur=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1)
+  [ -n "$cur" ] && [ "$cur" = "$(cat "$mk" 2>/dev/null)" ] && return 0
+  rm -f "$mk" 2>/dev/null; return 1; }
 # Door readiness for the dashboard: none (not injected) → injected (door in, boot not yet verified) → ready (booted clean).
 # door_injected is a dumpsys grep, so cache it ~60s — probe_status asks per clone every heartbeat.
 door_injected_cached(){ local p="$1" nowt; nowt=$(date +%s)
@@ -1458,6 +1465,9 @@ door_inject(){
   door_tools || { dlog "${pkg##*.}: tool setup failed (need keytool, apksigner)"; echo 'tools missing'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { dlog 'fetch dengject.py failed'; echo fail; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { dlog 'fetch door dex failed'; echo fail; return 1; }
+  # smali/baksmali (self-contained, ~2MB each) for the in-dex onCreate hook — cached after the first fetch, run with the phone's java
+  [ -s "$D/baksmali.jar" ] || curl -fsSL -m 180 "$DOOR_RAW/tools/baksmali.jar" -o "$D/baksmali.jar" 2>/dev/null || { dlog 'fetch baksmali failed'; echo fail; return 1; }
+  [ -s "$D/smali.jar" ]   || curl -fsSL -m 180 "$DOOR_RAW/tools/smali.jar"   -o "$D/smali.jar"   2>/dev/null || { dlog 'fetch smali failed'; echo fail; return 1; }
   # Source apk: the cached CLEAN original when rebuilding an injected clone; otherwise pull the installed clone — and if
   # that pulled clone is not yet injected it IS the clean original, so cache it for a future rebuild.
   if door_injected "$pkg" && [ -s "$D/orig/$pkg.apk" ]; then
@@ -1469,7 +1479,7 @@ door_inject(){
     [ -s "$D/in.apk" ] && cp "$D/in.apk" "$D/orig/$pkg.apk" 2>/dev/null   # clean original (not yet injected) → cache it
   fi
   [ -s "$D/in.apk" ] || { dlog "${pkg##*.}: apk pull failed"; echo fail; return 1; }
-  python3 "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$pkg" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
+  python3 "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$pkg" "$D" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
   [ -s "$D/out.apk" ] || { dlog "${pkg##*.}: injected apk missing"; echo fail; return 1; }
   if [ ! -f "$D/deng.jks" ]; then
     keytool -genkeypair -keystore "$D/deng.jks" -storepass dengrejoin -keypass dengrejoin -alias deng -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=DENG' >>"$BASE/agent.log" 2>&1
@@ -1482,7 +1492,9 @@ door_inject(){
   local t="/data/local/tmp/deng_door_$$.apk" out
   out=$(root "cp '$D/signed.apk' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
   rm -f "$D/in.apk" "$D/out.apk" "$D/signed.apk"
-  if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; DOORJ_T[$pkg]=0; door_grant "$pkg"; dlog "${pkg##*.}: ✓ injected clone installed (+ all-files access granted)"; echo injected; return 0; fi
+  if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; DOORJ_T[$pkg]=0
+    mkdir -p "$BASE/door/inj"; root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1 > "$BASE/door/inj/$pkg"   # mark injected (path self-invalidates on reinstall)
+    door_grant "$pkg"; dlog "${pkg##*.}: ✓ injected clone installed (+ all-files access granted)"; echo injected; return 0; fi
   dlog "${pkg##*.}: install failed — $(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)"; echo 'install failed'; return 1
 }
 
@@ -1534,9 +1546,10 @@ door_test(){
 }
 
 # Just the tools baking needs (no signing — AppCloner signs the clone). Manifest patch is pure-python stdlib now: python only.
-door_tools_lite(){
+door_tools_lite(){   # hook mode needs python + java (to run smali/baksmali); no signing here (AppCloner signs the bake)
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
-  command -v python3 >/dev/null 2>&1; }
+  command -v java >/dev/null 2>&1 || pkg install -y openjdk-17 >/dev/null 2>&1
+  command -v python3 >/dev/null 2>&1 && command -v java >/dev/null 2>&1; }
 
 # Bake the Door provider into the packages the user selected that don't have it yet, and drop each result in Download.
 # The agent does the injection on-device for however many are non-baked; the AppCloner step (clone from the baked apk)
@@ -1556,6 +1569,8 @@ door_bake(){
   local D="$BASE/door" uid; uid=$(id -u); mkdir -p "$D"
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { echo 'fetch dengject.py failed'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { echo 'fetch door dex failed'; return 1; }
+  [ -s "$D/baksmali.jar" ] || curl -fsSL -m 180 "$DOOR_RAW/tools/baksmali.jar" -o "$D/baksmali.jar" 2>/dev/null || { echo 'fetch baksmali failed'; return 1; }
+  [ -s "$D/smali.jar" ]   || curl -fsSL -m 180 "$DOOR_RAW/tools/smali.jar"   -o "$D/smali.jar"   2>/dev/null || { echo 'fetch smali failed'; return 1; }
   root "mkdir -p /storage/emulated/0/Download" >/dev/null 2>&1
   local n=0 skip=0 fail=0 ap
   for p in "${list[@]}"; do
@@ -1565,7 +1580,7 @@ door_bake(){
     ap=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1); [ -n "$ap" ] || { fail=$((fail+1)); continue; }
     root "cp '$ap' '$D/in.apk'; chown $uid:$uid '$D/in.apk' 2>/dev/null; chmod 644 '$D/in.apk'; restorecon '$D/in.apk' 2>/dev/null; true" >/dev/null 2>&1
     [ -s "$D/in.apk" ] || { fail=$((fail+1)); continue; }
-    python3 -I "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$p" >>"$BASE/agent.log" 2>&1 && [ -s "$D/out.apk" ] || { fail=$((fail+1)); rm -f "$D/in.apk" "$D/out.apk"; continue; }
+    python3 -I "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$p" "$D" >>"$BASE/agent.log" 2>&1 && [ -s "$D/out.apk" ] || { fail=$((fail+1)); rm -f "$D/in.apk" "$D/out.apk"; continue; }
     dest="/storage/emulated/0/Download/${p##*.}-door.apk"
     root "cp '$D/out.apk' '$dest'; chmod 644 '$dest'; am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$dest' >/dev/null 2>&1; true" >/dev/null 2>&1
     rm -f "$D/in.apk" "$D/out.apk"; n=$((n+1))
