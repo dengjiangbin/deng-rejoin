@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-58"
-AGENT_LABEL="v1.3.8"
+AGENT_VERSION="2026.12.26-59"
+AGENT_LABEL="v1.3.9"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1370,6 +1370,12 @@ cookie_restore(){
   # return 2 (not 1) so the caller knows Roblox itself rejected the cookie — a true dead signal (logged out / expired /
   # flagged), distinct from an agent-side hiccup. The auto-sign-in loop uses this to mark the bank account Dead.
   [ -n "$uid" ] || { echo "${pkg##*.}: ✗ cookie is expired/invalid ($(jq -r '.errors[0].message // "no auth"' <<<"$who" 2>/dev/null)) — Roblox says this account is signed out"; return 2; }
+  # the bank learns which account this is (cookies are only checked here, when one is about to be used); $3 = its id in the
+  # bank, $4 = accounts already on other clones of this phone: an unnamed cookie of one of those is skipped, not doubled
+  CR_NAME="$uname"
+  [[ "${3:-}" =~ ^[0-9]+$ ]] && api POST /api/device/cookie-result "$(jq -nc --argjson id "$3" --argjson u "$uid" --arg n "$uname" --arg d "$(jq -r '.displayName // empty' <<<"$who")" \
+    --arg a "$(curl -sS -m 10 "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=$uid&size=150x150&format=Png&isCircular=false" 2>/dev/null | jq -r '.data[0].imageUrl // empty' 2>/dev/null)" '{results:[{id:$id,ok:true,rb_id:$u,name:$n,display:$d,avatar:$a}]}')"
+  [ -n "${4:-}" ] && [[ "$4" == *" ${uname,,} "* ]] && { echo "${pkg##*.}: skipping @$uname (already signed in on another clone)"; return 3; }
   echo "${pkg##*.}: cookie valid → @$uname ($uid); seeding…"
   root "am force-stop $(fsu "$pkg")'$pkg'" >/dev/null 2>&1; sleep 1       # so it reads the seed fresh on next launch
   local dd="/data/data/$pkg" pf="/data/data/$pkg/shared_prefs/WebViewCookieHandlerNativeStorage.xml" now owner wrote
@@ -1670,7 +1676,8 @@ cookie_restore_auto(){
   for p in "${APPS[@]}"; do is_clone "$p" || continue; SIGNED_T[$p]=0; [ "$(clone_signed "$p")" = true ] || empties+=("$p"); done
   [ ${#empties[@]} -gt 0 ] || { echo 'every clone is already signed in — nothing to fill'; return 0; }
   api GET /api/device/cookie-bank; [ "$HTTP" = 200 ] || { echo 'could not read the account bank'; return 1; }
-  local n; n=$(jq -r '.cookies | length' <<<"$RESP" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || { echo 'account bank is empty'; return 1; }
+  local bank="$RESP"   # kept: every api call below overwrites RESP (one dead cookie used to lose the whole list: "no working account left")
+  local n; n=$(jq -r '.cookies | length' <<<"$bank" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || { echo 'account bank is empty'; return 1; }
   echo "${#empties[@]} empty clone(s), $n account(s) in the bank"
   # Don't put one account on two clones. Seed 'taken' with the usernames already signed into the OTHER clones on this
   # phone, and add each account we assign — so a clone never grabs an account another clone is using (the litesb+litesd
@@ -1686,9 +1693,9 @@ cookie_restore_auto(){
     # dead account fails fast; only a live cookie costs the launch+verify. Accounts used this run aren't tried again.
     for (( j=0; j<n; j++ )); do
       case "$used" in *" $j "*) continue ;; esac
-      cid=$(jq -r ".cookies[$j].id" <<<"$RESP" 2>/dev/null); ck=$(jq -r ".cookies[$j].cookie" <<<"$RESP" 2>/dev/null)
+      cid=$(jq -r ".cookies[$j].id" <<<"$bank" 2>/dev/null); ck=$(jq -r ".cookies[$j].cookie" <<<"$bank" 2>/dev/null)
       { [ -n "$ck" ] && [ "$ck" != null ]; } || { used="$used$j "; continue; }   # blank entry — skip, don't reuse it
-      local anm alo; anm=$(jq -r ".cookies[$j].name // empty" <<<"$RESP" 2>/dev/null); alo=${anm,,}
+      local anm alo; anm=$(jq -r ".cookies[$j].name // empty" <<<"$bank" 2>/dev/null); alo=${anm,,}
       if [ -n "$alo" ]; then case "$taken" in *" $alo "*) echo "— ${p##*.}: skipping @$anm (already signed in on another clone)"; used="$used$j "; continue;; esac; fi
       echo "— ${p##*.} <- account #$cid"
       # empty clone + not yet carrying our Door → build the injected clone first, so the Door is present to install the
@@ -1696,11 +1703,11 @@ cookie_restore_auto(){
       # the injected clone boots clean and signs in natively (Start injects + signs in by itself — the Lynx goal). Only
       # inject once per clone even if we try several accounts. Set INJECT=0 to turn auto-inject off; Test door still works.
       [ "$injected" = 1 ] || { [ "$(cfg_num INJECT 1)" = 1 ] && { door_injected "$p" || { echo "${p##*.}: building injected clone (first time, a few min)…"; door_inject "$p" >/dev/null 2>&1; }; }; injected=1; }
-      if cookie_restore "$p" "$ck"; then used="$used$j "; [ -n "$alo" ] && taken="$taken$alo "; ok=$((ok+1)); got=1; break
+      if cookie_restore "$p" "$ck" "$cid" "$taken"; then used="$used$j "; taken="$taken${CR_NAME,,} "; ok=$((ok+1)); got=1; break
       else local rc=$?; used="$used$j "
         if [ "$rc" = 2 ]; then api POST /api/device/cookie-dead "$(jq -nc --argjson id "$cid" '{id:$id}')" >/dev/null 2>&1
           echo "${p##*.}: account #$cid is signed out — marked Dead in the bank, trying the next account"
-        else echo "${p##*.}: account #$cid didn't take — trying the next account"; fi
+        elif [ "$rc" != 3 ]; then echo "${p##*.}: account #$cid didn't take — trying the next account"; fi
       fi
     done
     [ "$got" = 1 ] || echo "${p##*.}: no working account left in the bank (refresh a cookie in the bank)"
@@ -1900,7 +1907,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                [[ "$rcid" =~ ^[0-9]+$ ]] || { echo 'bad cookie id'; return 1; }
                rck=$(curl -sS -m 25 -H "Authorization: Bearer $DEVICE_TOKEN" "$SERVER/api/device/cookie-fetch?id=$rcid" 2>/dev/null | jq -r '.cookie // empty' 2>/dev/null)
                [ -n "$rck" ] || { echo 'cookie not found'; return 1; }
-               cookie_restore "$rpkg" "$rck"; return $?;;
+               cookie_restore "$rpkg" "$rck" "$rcid"; return $?;;
     ui_rejoin_clone) ui_reconnect "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;   # EXPERIMENTAL, website does not send this yet
     cookie_restore_auto) cookie_restore_auto; return $?;;                            # EXPERIMENTAL, website does not send this yet
     door_inject) door_inject "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;          # EXPERIMENTAL: build+install the injected clone for one package
@@ -2035,43 +2042,6 @@ inv_pkg_of(){ # path -> pkg
   for p in "${APPS[@]}"; do [ "$(user_of "$p")" = "$u" ] && { printf '%s' "$p"; return 0; }; done
   return 1; }
 inv_post(){ curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$2" "$SERVER$1" 2>/dev/null; }
-# The cloud phone checks the user's saved Roblox cookies from its own connection — the same region the account
-# lives in — so the website can show the account and drop the "not checked yet" tag. It is read-only toward Roblox
-# (one GET per cookie) and the full cookie value is never written to any log. A refreshed cookie Roblox returns is sent back.
-cookie_check(){
-  api GET /api/device/cookies; [ "$HTTP" = 200 ] || return 0
-  local n; n=$(jq -r '.cookies | length' <<<"$RESP" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || return 0
-  local results='[]' c id ck code body uid name disp av newc hf="$BASE/.ckh"
-  while IFS= read -r c; do [ -n "$c" ] || continue
-    id=$(jq -r '.id' <<<"$c"); ck=$(jq -r '.cookie' <<<"$c"); [ -n "$ck" ] && [ "$id" != null ] || continue
-    rm -f "$hf"
-    body=$(curl -sS -m 20 -D "$hf" -H "Cookie: .ROBLOSECURITY=$ck" -H 'Accept: application/json' -w $'\n%{http_code}' 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null) || body=$'\n000'
-    code=${body##*$'\n'}; body=${body%$'\n'*}
-    local pfx=0; case "$ck" in '_|WARNING:-DO-NOT-SHARE-THIS'*) pfx=1;; esac
-    local snip; snip=$(printf '%s' "$body" | tr -d '\n\r\t' | cut -c1-70)
-    local dbg="len=${#ck} pfx=$pfx code=$code body=$snip"
-    if [ "$code" = 200 ]; then
-      uid=$(jq -r '.id // empty' <<<"$body" 2>/dev/null); name=$(jq -r '.name // empty' <<<"$body" 2>/dev/null); disp=$(jq -r '.displayName // empty' <<<"$body" 2>/dev/null)
-      [[ "$uid" =~ ^[0-9]+$ ]] || { rm -f "$hf"; continue; }
-      av=$(curl -sS -m 15 "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=$uid&size=150x150&format=Png&isCircular=false" 2>/dev/null | jq -r '.data[0].imageUrl // empty' 2>/dev/null)
-      newc=$(sed -n 's/.*\.ROBLOSECURITY=\([^;]*\).*/\1/p' "$hf" 2>/dev/null | tail -1)
-      # health extras: robux balance and Premium membership (read-only, from the account's own region)
-      local rbx prem
-      rbx=$(curl -sS -m 12 -H "Cookie: .ROBLOSECURITY=$ck" "https://economy.roblox.com/v1/users/$uid/currency" 2>/dev/null | jq -r '.robux // empty' 2>/dev/null)
-      [[ "$rbx" =~ ^[0-9]+$ ]] || rbx=''
-      prem=$(curl -sS -m 12 -H "Cookie: .ROBLOSECURITY=$ck" "https://premiumfeatures.roblox.com/v1/users/$uid/validate-membership" 2>/dev/null | tr -d '[:space:]')
-      results=$(jq -c --argjson id "$id" --arg u "$uid" --arg n "$name" --arg d "$disp" --arg a "$av" --arg nc "$newc" --arg rbx "$rbx" --arg prem "$prem" --arg dbg "$dbg" '. + [{id:$id,ok:true,rb_id:($u|tonumber),name:$n,display:$d,avatar:$a,newcookie:$nc,robux:($rbx|if .=="" then null else tonumber end),premium:($prem=="true"),dbg:$dbg}]' <<<"$results")
-    elif [ "$code" = 401 ]; then
-      # a clear "not authenticated" from Roblox: this cookie no longer works
-      results=$(jq -c --argjson id "$id" --arg dbg "$dbg" '. + [{id:$id,dead:true,code:401,dbg:$dbg}]' <<<"$results")
-    else
-      # blocked, rate-limited or a network hiccup (403/429/5xx/000): not proof the cookie is bad, report the code and retry later
-      results=$(jq -c --argjson id "$id" --argjson co "${code:-0}" --arg dbg "$dbg" '. + [{id:$id,code:($co|if type=="number" then . else 0 end),dbg:$dbg}]' <<<"$results")
-    fi
-    rm -f "$hf"
-  done < <(jq -c '.cookies[]' <<<"$RESP" 2>/dev/null)
-  [ "$(jq 'length' <<<"$results" 2>/dev/null)" -gt 0 ] && api POST /api/device/cookie-result "$(jq -nc --argjson r "$results" '{results:$r}')"
-}
 # --- UI helpers for hands-free Quick Sign-in (read the on-screen one-time code) ---
 # dump the foreground window's view tree (the clone must be on top) and hand back the XML
 ui_dump(){ root "uiautomator dump /data/local/tmp/wd.xml >/dev/null 2>&1; cat /data/local/tmp/wd.xml 2>/dev/null; rm -f /data/local/tmp/wd.xml 2>/dev/null"; }
@@ -3295,7 +3265,6 @@ loop(){
     if [ $((tick % 2)) = 0 ]; then key_heal; kw_tick; elif [ "$(kw_get phase)" != ok ]; then kw_tick; fi   # ~10s, ~5s while a key check runs: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
-    if [ $((tick % 2)) = 1 ]; then [ -n "${CKPID:-}" ] && kill -0 "$CKPID" 2>/dev/null || { ( cookie_check ) >/dev/null 2>&1 & CKPID=$!; }; fi    # in the background: a big bank never slows commands or heartbeats. Check saved cookies from the phone every ~10s; server only returns ones actually due, so new cookies validate almost instantly
     if [ "$HTTP" = 200 ]; then
       rev=$(jq -r '.config.rev // -1' <<<"$body")
       [ "$rev" != "$LAST_REV" ] && pull_and_sync
