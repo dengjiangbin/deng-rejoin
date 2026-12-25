@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-24"
-AGENT_LABEL="v1.0.4"
+AGENT_VERSION="2026.12.25-25"
+AGENT_LABEL="v1.0.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1383,18 +1383,37 @@ door_grant(){ local p="$1" cur
   cur=$(root "appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null; cmd appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null" 2>/dev/null)
   dlog "${p##*.}: all-files access → $(printf '%s' "$cur" | grep -oiE 'allow|ignore|deny|default' | head -1 || echo '?')"; }
 door_inject(){
-  local pkg="$1" D="$BASE/door" uid; uid=$(id -u)
+  local pkg="$1" force="${2:-0}" D="$BASE/door" uid; uid=$(id -u)
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
-  mkdir -p "$D"
-  door_injected "$pkg" && { door_grant "$pkg"; echo "${pkg##*.}: already injected"; return 0; }
-  dlog "${pkg##*.}: injecting provider (first time; pulling the clone apk, a few min)…"
-  door_tools || { dlog "${pkg##*.}: tool setup failed (need python+pyaxml, keytool, apksigner)"; echo 'tools missing'; return 1; }
+  mkdir -p "$D" "$D/orig"
+  # Already injected: normally there's nothing to do. With force=1 (the dev TEST loop) we rebuild it fresh from the cached
+  # CLEAN original so the CURRENT dengject runs — needed after a dengject fix, since the installed clone was built by the
+  # old (buggy) one. Without a cached clean original we can't rebuild (the installed apk is the re-signed injected one, and
+  # re-injecting it is a no-op), so we leave it alone and report it (rc 3) rather than silently testing the stale clone.
+  if door_injected "$pkg"; then
+    if [ "$force" = 1 ] && [ -s "$D/orig/$pkg.apk" ]; then
+      dlog "${pkg##*.}: force rebuild from cached clean original"
+    elif [ "$force" = 1 ]; then
+      dlog "${pkg##*.}: injected but no cached clean original — can't rebuild cleanly"; echo 'need clean copy'; return 3
+    else
+      door_grant "$pkg"; echo "${pkg##*.}: already injected"; return 0
+    fi
+  fi
+  dlog "${pkg##*.}: injecting provider (pulling the clone apk, a few min)…"
+  door_tools || { dlog "${pkg##*.}: tool setup failed (need keytool, apksigner)"; echo 'tools missing'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { dlog 'fetch dengject.py failed'; echo fail; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { dlog 'fetch door dex failed'; echo fail; return 1; }
-  local ap; ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1)
-  [ -n "$ap" ] || { dlog "${pkg##*.}: apk path not found"; echo fail; return 1; }
-  root "cp '$ap' '$D/in.apk'; chown $uid:$uid '$D/in.apk' 2>/dev/null; chmod 644 '$D/in.apk'; restorecon '$D/in.apk' 2>/dev/null; true" >/dev/null 2>&1
+  # Source apk: the cached CLEAN original when rebuilding an injected clone; otherwise pull the installed clone — and if
+  # that pulled clone is not yet injected it IS the clean original, so cache it for a future rebuild.
+  if door_injected "$pkg" && [ -s "$D/orig/$pkg.apk" ]; then
+    cp "$D/orig/$pkg.apk" "$D/in.apk" 2>/dev/null
+  else
+    local ap; ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1)
+    [ -n "$ap" ] || { dlog "${pkg##*.}: apk path not found"; echo fail; return 1; }
+    root "cp '$ap' '$D/in.apk'; chown $uid:$uid '$D/in.apk' 2>/dev/null; chmod 644 '$D/in.apk'; restorecon '$D/in.apk' 2>/dev/null; true" >/dev/null 2>&1
+    [ -s "$D/in.apk" ] && cp "$D/in.apk" "$D/orig/$pkg.apk" 2>/dev/null   # clean original (not yet injected) → cache it
+  fi
   [ -s "$D/in.apk" ] || { dlog "${pkg##*.}: apk pull failed"; echo fail; return 1; }
   python3 "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$pkg" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
   [ -s "$D/out.apk" ] || { dlog "${pkg##*.}: injected apk missing"; echo fail; return 1; }
@@ -1421,7 +1440,12 @@ door_test(){
   local pkg='' p; for p in "${list[@]}"; do is_clone "$p" && { pkg="$p"; break; }; done
   [ -n "$pkg" ] || { echo 'no clone to test'; return 1; }
   dlog "TEST ${pkg##*.}: inject + launch + capture (monitor held off this clone so a crash can't loop)…"
-  door_injected "$pkg" || door_inject "$pkg" >/dev/null 2>&1
+  local rc; door_inject "$pkg" 1 >/dev/null 2>&1; rc=$?   # force a fresh rebuild so the test uses the CURRENT dengject
+  if [ "$rc" = 3 ]; then
+    dlog "TEST ${pkg##*.}: injected by an older build, no clean copy cached to rebuild from — reinstall this clone once, then test again."
+    echo "can't test ${pkg##*.}: it was injected by an older build and there's no clean copy to rebuild from. Reinstall this clone once (then the next test injects it fresh)."
+    return 1
+  fi
   door_injected "$pkg" || { dlog "TEST ${pkg##*.}: inject itself failed (see lines above)"; echo 'inject failed'; return 1; }
   door_grant "$pkg"
   # The monitor must NOT rejoin this clone during the test: a crash-looping test clone relaunched over and over thrashed
