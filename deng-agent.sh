@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-48"
-AGENT_LABEL="v1.2.8"
+AGENT_VERSION="2026.12.25-49"
+AGENT_LABEL="v1.2.9"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1487,6 +1487,25 @@ door_refresh(){ local p="$1" sdk rev ap
   dlog "${p##*.}: A12 floating clone — rebuilding to injector rev $INJECTOR_REV before launch…"
   echo "${p##*.}: updating clone to the floating build (a few min), then signing back in…"
   door_inject "$p" 1 >/dev/null 2>&1; }
+
+# DENG Rejoin floating — step 1 probe. Runs a tiny app_process helper (root) that stands up a private/trusted virtual
+# display and launches one clone onto it, then reports whether the clone actually drew a frame there. That answers the
+# make-or-break question for per-clone floating windows on this cloud phone. Isolated: it doesn't change the farm (it may
+# briefly move the probed clone to the test display; the monitor rejoins it after). Everything lands in the Log.
+float_probe(){ local pkg="${1:-}" p
+  [ ${#APPS[@]} -gt 0 ] || load_apps 2>/dev/null
+  [ -n "$pkg" ] || { for p in "${APPS[@]}"; do is_clone "$p" && { pkg="$p"; break; }; done; }
+  [ -n "$pkg" ] || { echo 'no clone to probe'; return 1; }
+  command -v app_process >/dev/null 2>&1 || { echo 'app_process missing'; return 1; }
+  curl -fsSL -m 120 "$DOOR_RAW/tools/float-probe.jar" -o "$BASE/float-probe.jar" 2>/dev/null || { dlog 'float: probe fetch failed'; echo 'fetch failed'; return 1; }
+  off_mark "$pkg"; busy_mark "$pkg"
+  dlog "FLOAT probe ${pkg##*.}: can a clone run on its own display here?"
+  { printf '[%s] [float-probe] %s — start\n' "$(date '+%m-%d %H:%M:%S')" "${pkg##*.}"
+    root "CLASSPATH='$BASE/float-probe.jar' app_process /system/bin com.deng.rejoin.Probe '$pkg'" 2>&1 | sed 's/^/    /'
+    printf '[%s] [float-probe] %s — end\n' "$(date '+%m-%d %H:%M:%S')" "${pkg##*.}"
+  } >> "$BASE/agent.log" 2>&1
+  off_clear "$pkg" 2>/dev/null
+  echo "float probe done — check the Log for the [float-probe] result"; }
 door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); still need keytool+apksigner to sign
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
   command -v keytool >/dev/null 2>&1 || pkg install -y openjdk-17 >/dev/null 2>&1
@@ -1852,6 +1871,9 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # launches (no-op once every clone is current). Held clones are left alone. Synchronous on purpose — the
                # rebuilt clones must be in place before the launch + auto-sign-in below.
                for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; is_clone "$p" && door_refresh "$p"; done
+               # DENG Rejoin floating — one-shot capability probe, 90s after the first Start on this version, backgrounded
+               # so it never holds up the launch. Writes its result to the Log; self-heals (the monitor rejoins the clone).
+               [ -f "$BASE/.floatprobe.done" ] || { touch "$BASE/.floatprobe.done" 2>/dev/null; ( sleep 90; float_probe "" ) >/dev/null 2>&1 & }
                optimize_device   # free RAM/CPU for the clones (animations off + kill cached background apps) on every Start
                start_busy && start_cut   # a Start already opening clones in the background: cut it, this press starts fresh
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
@@ -1972,6 +1994,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     door_inject) door_inject "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;          # EXPERIMENTAL: build+install the injected clone for one package
     door_bake) door_bake "$(jq -r '.pkg // "com.roblox.client"' <<<"$pl")"; return $?;;  # bake the Door into base Roblox → Download, for the user to clone in AppCloner
     door_test) door_test; return $?;;  # TEST: inject one clone + capture Byfron reaction
+    float_probe) float_probe "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;  # DENG Rejoin floating: step-1 capability probe
     freeform_open) local fpkg frect; fpkg=$(jq -r '.pkg // empty' <<<"$pl"); frect=$(jq -r '.rect // empty' <<<"$pl"); freeform_open "$fpkg" "$frect"; return $?;;   # EXPERIMENTAL
     delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     install_apk) ( apk_job "$pl" ) >/dev/null 2>&1 & echo 'install started'; return 0;;
