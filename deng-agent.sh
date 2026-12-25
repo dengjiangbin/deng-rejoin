@@ -15,8 +15,12 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-44"
-AGENT_LABEL="v1.2.4"
+AGENT_VERSION="2026.12.25-45"
+AGENT_LABEL="v1.2.5"
+# Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
+# the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
+# rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
+INJECTOR_REV=2
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1451,6 +1455,23 @@ door_field(){ local p="$1"
   [ -f "$BASE/door/orig/$p.apk" ] || [ -f "$BASE/door/ready/$p" ] || { echo none; return; }
   [ "$(door_injected_cached "$p")" = true ] || { echo none; return; }
   [ -f "$BASE/door/ready/$p" ] && echo ready || echo injected; }
+# Stale = this clone's door was built by an OLDER injector than the one in this agent (INJECTOR_REV), AND we have a cached
+# clean original to rebuild it from. We never rebuild a clone we can't rebuild cleanly (no cached original → not stale), so
+# Start can't log a clone out that it couldn't bring back.
+door_stale(){ local p="$1" r
+  door_injected "$p" || return 1
+  [ -s "$BASE/door/orig/$p.apk" ] || return 1
+  r=$(cat "$BASE/door/inj/$p.rev" 2>/dev/null); [ "${r:-0}" -lt "$INJECTOR_REV" ] 2>/dev/null; }
+# Called at the top of every Start path: if the clone's door is behind, force-rebuild it with the current injector BEFORE
+# it launches, so an injector fix rolls out on the next Start. A rebuild reinstalls the clone (its session resets), so the
+# normal Start auto-sign-in brings it back from the bank. No-op unless auto-inject is on and the clone is actually stale.
+door_refresh(){ local p="$1" old
+  [ "$(cfg_num INJECT 1)" = 1 ] || return 0
+  door_stale "$p" || return 0
+  old=$(cat "$BASE/door/inj/$p.rev" 2>/dev/null)
+  dlog "${p##*.}: injector updated (rev ${old:-?}→$INJECTOR_REV) — rebuilding before launch…"
+  echo "${p##*.}: injector updated — rebuilding clone (a few min), then signing back in…"
+  door_inject "$p" 1 >/dev/null 2>&1; }
 door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); still need keytool+apksigner to sign
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
   command -v keytool >/dev/null 2>&1 || pkg install -y openjdk-17 >/dev/null 2>&1
@@ -1521,6 +1542,7 @@ door_inject(){
   rm -f "$W/in.apk" "$W/out.apk" "$W/signed.apk"
   if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; DOORJ_T[$pkg]=0
     mkdir -p "$BASE/door/inj"; root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1 > "$BASE/door/inj/$pkg"   # mark injected (path self-invalidates on reinstall)
+    printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$pkg.rev"   # stamp the injector rev this door was built at (for stale-rebuild on Start)
     door_grant "$pkg"; dlog "${pkg##*.}: ✓ injected clone installed (+ all-files access granted)"; echo injected; return 0; fi
   dlog "${pkg##*.}: install failed — $(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)"; echo 'install failed'; return 1
 }
@@ -1803,6 +1825,10 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  ) >/dev/null 2>&1 &
                fi
                load_apps; exec_map
+               # Roll out an injector update: rebuild any clone whose door is behind THIS agent's INJECTOR_REV before it
+               # launches (no-op once every clone is current). Held clones are left alone. Synchronous on purpose — the
+               # rebuilt clones must be in place before the launch + auto-sign-in below.
+               for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; is_clone "$p" && door_refresh "$p"; done
                optimize_device   # free RAM/CPU for the clones (animations off + kill cached background apps) on every Start
                start_busy && start_cut   # a Start already opening clones in the background: cut it, this press starts fresh
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
@@ -1926,7 +1952,8 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     freeform_open) local fpkg frect; fpkg=$(jq -r '.pkg // empty' <<<"$pl"); frect=$(jq -r '.rect // empty' <<<"$pl"); freeform_open "$fpkg" "$frect"; return $?;;   # EXPERIMENTAL
     delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     install_apk) ( apk_job "$pl" ) >/dev/null 2>&1 & echo 'install started'; return 0;;
-    start_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
+    start_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; is_clone "$pkg" && door_refresh "$pkg"   # rebuild if the injector is newer than this clone's door
+               url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
                mon_for "$pkg"; echo "started $pkg, monitor on";;
