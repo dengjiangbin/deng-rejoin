@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-50"
-AGENT_LABEL="v1.3.0"
+AGENT_VERSION="2026.12.25-51"
+AGENT_LABEL="v1.3.1"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -75,7 +75,8 @@ cfg_set(){ # KEY VALUE ...   (rewrites only these keys, keeps everything else)
   chmod 600 "$tmp"; mv "$tmp" "$C616_CFG"
 }
 ps_valid(){ [[ "$1" =~ ^roblox://placeId=[0-9]{1,20}\&linkCode=[A-Za-z0-9_-]{1,128}$ ||
-               "$1" =~ ^roblox://navigation/share_links\?code=[A-Za-z0-9_-]{1,128}\&type=Server$ ]]; }
+               "$1" =~ ^roblox://navigation/share_links\?code=[A-Za-z0-9_-]{1,128}\&type=Server$ ||
+               "$1" =~ ^https://www\.roblox\.com/games/[0-9]{1,20}\?privateServerLinkCode=[A-Za-z0-9_-]{1,128}$ ]]; }
 # Any Roblox private-server link (old or new style, or an app deep link) -> deep link.
 to_deeplink(){ local in="$1" id code
   if ps_valid "$in"; then printf '%s' "$in"; return 0; fi
@@ -709,9 +710,11 @@ ps_link_for(){ local id="$1" ck="$2" csrf="$3" place="$4" r link lc gen gid dl b
       ps_valid "$dl" && { pslog "server $id: minted share link ok"; printf '%s' "$dl"; return 0; }; fi
     pslog "server $id: sharelinks generate -> $(printf '%s' "$gen" | tr -d '\n' | sed -E 's/([A-Za-z0-9_-]{10})[A-Za-z0-9_-]{8,}/\1…/g' | cut -c1-160)"
   done
-  # fallback: some servers accept the raw link code directly as the share code
-  dl="roblox://navigation/share_links?code=$lc&type=Server"
-  if ps_valid "$dl"; then pslog "server $id: using link code directly as share code (fallback)"; printf '%s' "$dl"; return 0; fi
+  # fallback: the https private-server web link — the clone's Roblox app opens it straight into the server via its https
+  # VIEW intent. This link form is live (it's what a pasted private-server link uses) even though the old roblox://
+  # placeId&linkCode deeplink and the sharelinks mint are not reliable, so every clone's own server stays joinable (no 524).
+  dl="https://www.roblox.com/games/$place?privateServerLinkCode=$lc"
+  if ps_valid "$dl"; then pslog "server $id: https private-server web link (share-link mint unavailable)"; printf '%s' "$dl"; return 0; fi
   return 1; }
 auto_ps(){ local pkg="$1" place="$2"
   [[ "$place" =~ ^[0-9]{1,20}$ ]] || return 0
