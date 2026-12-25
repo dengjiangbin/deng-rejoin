@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-35"
-AGENT_LABEL="v1.1.5"
+AGENT_VERSION="2026.12.25-36"
+AGENT_LABEL="v1.1.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1464,10 +1464,12 @@ door_grant(){ local p="$1" cur
   cur=$(root "appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null; cmd appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null" 2>/dev/null)
   dlog "${p##*.}: all-files access → $(printf '%s' "$cur" | grep -oiE 'allow|ignore|deny|default' | head -1 || echo '?')"; }
 door_inject(){
-  local pkg="$1" force="${2:-0}" D="$BASE/door" uid; uid=$(id -u)
+  local pkg="$1" force="${2:-0}" D="$BASE/door" W="$BASE/door/w-inj" uid; uid=$(id -u)
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
-  mkdir -p "$D" "$D/orig"
+  # W = this function's OWN scratch dir for the volatile in/out/signed apks, separate from door_bake's, so the two can
+  # never clobber each other's build (the shared door/in.apk once let a background bake wipe a live inject mid-flight).
+  mkdir -p "$D" "$D/orig" "$W"
   # Already injected: normally there's nothing to do. With force=1 (the dev TEST loop) we rebuild it fresh from the cached
   # CLEAN original so the CURRENT dengject runs — needed after a dengject fix, since the installed clone was built by the
   # old (buggy) one. Without a cached clean original we can't rebuild (the installed apk is the re-signed injected one, and
@@ -1492,27 +1494,27 @@ door_inject(){
   # Source apk: the cached CLEAN original when rebuilding an injected clone; otherwise pull the installed clone — and if
   # that pulled clone is not yet injected it IS the clean original, so cache it for a future rebuild.
   if door_injected "$pkg" && [ -s "$D/orig/$pkg.apk" ]; then
-    cp "$D/orig/$pkg.apk" "$D/in.apk" 2>/dev/null
+    cp "$D/orig/$pkg.apk" "$W/in.apk" 2>/dev/null
   else
     local ap; ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1)
     [ -n "$ap" ] || { dlog "${pkg##*.}: apk path not found"; echo fail; return 1; }
-    root "cp '$ap' '$D/in.apk'; chown $uid:$uid '$D/in.apk' 2>/dev/null; chmod 644 '$D/in.apk'; restorecon '$D/in.apk' 2>/dev/null; true" >/dev/null 2>&1
-    [ -s "$D/in.apk" ] && cp "$D/in.apk" "$D/orig/$pkg.apk" 2>/dev/null   # clean original (not yet injected) → cache it
+    root "cp '$ap' '$W/in.apk'; chown $uid:$uid '$W/in.apk' 2>/dev/null; chmod 644 '$W/in.apk'; restorecon '$W/in.apk' 2>/dev/null; true" >/dev/null 2>&1
+    [ -s "$W/in.apk" ] && cp "$W/in.apk" "$D/orig/$pkg.apk" 2>/dev/null   # clean original (not yet injected) → cache it
   fi
-  [ -s "$D/in.apk" ] || { dlog "${pkg##*.}: apk pull failed"; echo fail; return 1; }
-  python3 "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$pkg" "$D" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
-  [ -s "$D/out.apk" ] || { dlog "${pkg##*.}: injected apk missing"; echo fail; return 1; }
+  [ -s "$W/in.apk" ] || { dlog "${pkg##*.}: apk pull failed"; echo fail; return 1; }
+  python3 "$D/dengject.py" "$W/in.apk" "$W/out.apk" "$D/door.dex" "$pkg" "$D" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
+  [ -s "$W/out.apk" ] || { dlog "${pkg##*.}: injected apk missing"; echo fail; return 1; }
   if [ ! -f "$D/deng.jks" ]; then
     keytool -genkeypair -keystore "$D/deng.jks" -storepass dengrejoin -keypass dengrejoin -alias deng -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=DENG' >>"$BASE/agent.log" 2>&1
     [ -f "$D/deng.jks" ] || { dlog "${pkg##*.}: keytool could not create the keystore"; echo fail; return 1; }
   fi
-  rm -f "$D/signed.apk"
-  apksigner sign --ks "$D/deng.jks" --ks-pass pass:dengrejoin --key-pass pass:dengrejoin --out "$D/signed.apk" "$D/out.apk" >>"$BASE/agent.log" 2>&1
-  [ -s "$D/signed.apk" ] || { dlog "${pkg##*.}: apksigner failed"; echo fail; return 1; }
+  rm -f "$W/signed.apk"
+  apksigner sign --ks "$D/deng.jks" --ks-pass pass:dengrejoin --key-pass pass:dengrejoin --out "$W/signed.apk" "$W/out.apk" >>"$BASE/agent.log" 2>&1
+  [ -s "$W/signed.apk" ] || { dlog "${pkg##*.}: apksigner failed"; echo fail; return 1; }
   root "pm uninstall '$pkg'" >/dev/null 2>&1
   local t="/data/local/tmp/deng_door_$$.apk" out
-  out=$(root "cp '$D/signed.apk' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
-  rm -f "$D/in.apk" "$D/out.apk" "$D/signed.apk"
+  out=$(root "cp '$W/signed.apk' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
+  rm -f "$W/in.apk" "$W/out.apk" "$W/signed.apk"
   if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; DOORJ_T[$pkg]=0
     mkdir -p "$BASE/door/inj"; root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1 > "$BASE/door/inj/$pkg"   # mark injected (path self-invalidates on reinstall)
     door_grant "$pkg"; dlog "${pkg##*.}: ✓ injected clone installed (+ all-files access granted)"; echo injected; return 0; fi
@@ -1587,7 +1589,7 @@ door_bake(){
   for p in "${list[@]}"; do door_injected "$p" && continue; dest="/storage/emulated/0/Download/${p##*.}-door.apk"; root "[ -e '$dest' ]" 2>/dev/null && continue; need=1; break; done
   [ "$need" = 1 ] || { echo 'all selected packages already baked or prepared'; return 0; }
   door_tools_lite || { echo 'tool setup failed (need python)'; return 1; }
-  local D="$BASE/door" uid; uid=$(id -u); mkdir -p "$D"
+  local D="$BASE/door" W="$BASE/door/w-bake" uid; uid=$(id -u); mkdir -p "$D" "$W"   # W: bake's own scratch dir (see door_inject)
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { echo 'fetch dengject.py failed'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { echo 'fetch door dex failed'; return 1; }
   [ -s "$D/baksmali.jar" ] || curl -fsSL -m 180 "$DOOR_RAW/tools/baksmali.jar" -o "$D/baksmali.jar" 2>/dev/null || { echo 'fetch baksmali failed'; return 1; }
@@ -1599,12 +1601,12 @@ door_bake(){
     dest="/storage/emulated/0/Download/${p##*.}-door.apk"
     root "[ -e '$dest' ]" 2>/dev/null && { skip=$((skip+1)); continue; }   # baked apk already waiting in Download — don't redo it every Start
     ap=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1); [ -n "$ap" ] || { fail=$((fail+1)); continue; }
-    root "cp '$ap' '$D/in.apk'; chown $uid:$uid '$D/in.apk' 2>/dev/null; chmod 644 '$D/in.apk'; restorecon '$D/in.apk' 2>/dev/null; true" >/dev/null 2>&1
-    [ -s "$D/in.apk" ] || { fail=$((fail+1)); continue; }
-    python3 -I "$D/dengject.py" "$D/in.apk" "$D/out.apk" "$D/door.dex" "$p" "$D" >>"$BASE/agent.log" 2>&1 && [ -s "$D/out.apk" ] || { fail=$((fail+1)); rm -f "$D/in.apk" "$D/out.apk"; continue; }
+    root "cp '$ap' '$W/in.apk'; chown $uid:$uid '$W/in.apk' 2>/dev/null; chmod 644 '$W/in.apk'; restorecon '$W/in.apk' 2>/dev/null; true" >/dev/null 2>&1
+    [ -s "$W/in.apk" ] || { fail=$((fail+1)); continue; }
+    python3 -I "$D/dengject.py" "$W/in.apk" "$W/out.apk" "$D/door.dex" "$p" "$D" >>"$BASE/agent.log" 2>&1 && [ -s "$W/out.apk" ] || { fail=$((fail+1)); rm -f "$W/in.apk" "$W/out.apk"; continue; }
     dest="/storage/emulated/0/Download/${p##*.}-door.apk"
-    root "cp '$D/out.apk' '$dest'; chmod 644 '$dest'; am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$dest' >/dev/null 2>&1; true" >/dev/null 2>&1
-    rm -f "$D/in.apk" "$D/out.apk"; n=$((n+1))
+    root "cp '$W/out.apk' '$dest'; chmod 644 '$dest'; am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$dest' >/dev/null 2>&1; true" >/dev/null 2>&1
+    rm -f "$W/in.apk" "$W/out.apk"; n=$((n+1))
   done
   dlog "baked $n package(s) to Download (skipped $skip already-baked, $fail failed)"
   echo "baked $n package(s) → Download/$([ $skip -gt 0 ] && echo " · $skip already baked")$([ $fail -gt 0 ] && echo " · $fail failed"). AppCloner (separate) clones them next."
@@ -1682,8 +1684,11 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     start_all) # the same Start as the Termux menu: grid for every clone, each opened into its private server, monitor on
                # Auto-bake: any selected package that doesn't have the Door yet gets a baked apk in Download (for AppCloner),
                # in the background so it never holds up the launch. Skips packages already baked or already prepared, so it's
-               # a no-op on normal Starts.
-               ( door_bake 2>&1 | while IFS= read -r l; do printf '[%s]   bake: %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done ) >> "$BASE/agent.log" 2>&1 &
+               # a no-op on normal Starts. ONLY when auto-inject is OFF: with INJECT on, the auto-sign-in injects the Door
+               # straight into the clone, and running the bake at the same moment made the two race on the same door/in.apk
+               # and door/out.apk — the bake wiped the inject's build before it installed, so the clone launched WITHOUT the
+               # Door and no account could sign in. The bake (AppCloner path) is pointless when we inject directly.
+               if [ "$(cfg_num INJECT 1)" != 1 ]; then ( door_bake 2>&1 | while IFS= read -r l; do printf '[%s]   bake: %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done ) >> "$BASE/agent.log" 2>&1 & fi
                # EXPERIMENTAL real-flow test: when the payload carries autosignin (the server sets it only for the
                # superadmin's Start), wait for the clones to boot, then sign every still-empty clone in from the bank.
                # Everything is logged to agent.log, so the result shows on the website Log and in the diagnostic.
