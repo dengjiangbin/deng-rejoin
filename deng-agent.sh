@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-53"
-AGENT_LABEL="v1.3.3"
+AGENT_VERSION="2026.12.25-54"
+AGENT_LABEL="v1.3.4"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -699,6 +699,7 @@ ps_clone_cookie(){ local pkg="$1" T="/data/data/$pkg/app_webview/Default/Cookies
 ps_link_for(){ local id="$1" ck="$2" csrf="$3" place="$4" r link lc gen gid dl b
   r=$(curl -sS -m 20 -X PATCH -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d '{"active":true,"newJoinCode":true}' "https://games.roblox.com/v1/vip-servers/$id" 2>/dev/null)
   link=$(jq -r '.link // empty' <<<"$r" 2>/dev/null)
+  pslog "server $id: vip PATCH -> link=$(printf '%s' "${link:-<none>}" | cut -c1-90) | resp=$(printf '%s' "$r" | tr -d '\n' | sed -E 's/([A-Za-z0-9_-]{8})[A-Za-z0-9_-]{8,}/\1…/g' | cut -c1-140)"
   lc=$(printf '%s' "$link" | sed -nE 's/.*privateServerLinkCode=([A-Za-z0-9_-]+).*/\1/p')          # the server's own link code
   [ -n "$lc" ] || lc=$(jq -r '.joinCode // .accessCode // empty' <<<"$r" 2>/dev/null)
   [ -n "$lc" ] || { pslog "server $id: no link code in response: $(printf '%s' "$r" | tr -d '\n' | sed -E 's/([A-Za-z0-9_-]{6})[A-Za-z0-9_-]{10,}/\1…/g' | cut -c1-160)"; return 1; }
@@ -719,7 +720,7 @@ ps_link_for(){ local id="$1" ck="$2" csrf="$3" place="$4" r link lc gen gid dl b
 auto_ps(){ local pkg="$1" place="$2"
   [[ "$place" =~ ^[0-9]{1,20}$ ]] || return 0
   mkdir -p "$PS_CACHE" 2>/dev/null; local cf="$PS_CACHE/$pkg.$place" c   # one link per clone AND map
-  if [ -f "$cf" ]; then c=$(cat "$cf" 2>/dev/null); ps_valid "$c" && { printf '%s' "$c"; return 0; }; fi
+  if [ -f "$cf" ]; then c=$(cat "$cf" 2>/dev/null); ps_valid "$c" && { pslog "${pkg##*.}: reusing cached private-server link"; printf '%s' "$c"; return 0; }; fi
   # this map was already found to give no free private server (and the account owns none): public, never asked again
   # (switching Auto private server off and on clears it, e.g. after the account got a server)
   local nf="$PS_CACHE/$pkg.nofree2.$place"
@@ -1864,7 +1865,7 @@ float_sync(){ local st="$1" pkgs last
   pkgs=$(jq -r '[.list[]?|select(.running==true)|.pkg]|sort|join(",")' <<<"$st" 2>/dev/null)
   [ -n "$pkgs" ] || return 0
   mkdir -p "$FLOATED"; last=$(cat "$FLOATED/.set" 2>/dev/null)
-  mirror_running && [ "$last" = "$pkgs" ] && return 0   # already mirroring this exact set
+  [ "$last" = "$pkgs" ] && return 0   # one attempt per clone-set — don't re-run every loop if the helper exited (root overlay is refused on this ROM; the installed helper app is the fix)
   printf '%s' "$pkgs" > "$FLOATED/.set"
   mirror_start "$st"; }
 
@@ -1903,7 +1904,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; is_clone "$p" && door_refresh "$p"; done
                # After an agent update, give Auto private server one fresh try per version: clear the "no free PS → public"
                # block an earlier bad join link set, so this version's link logic is retried instead of staying on public.
-               [ "$(cat "$BASE/.psreset.ver" 2>/dev/null)" = "$AGENT_VERSION" ] || { printf '%s' "$AGENT_VERSION" > "$BASE/.psreset.ver" 2>/dev/null; rm -f "$PS_CACHE"/*.nofree2.* 2>/dev/null; }
+               [ "$(cat "$BASE/.psreset.ver" 2>/dev/null)" = "$AGENT_VERSION" ] || { printf '%s' "$AGENT_VERSION" > "$BASE/.psreset.ver" 2>/dev/null; rm -f "$PS_CACHE"/* 2>/dev/null; }   # also drops stale cached links so a fresh one is minted
                optimize_device   # free RAM/CPU for the clones (animations off + kill cached background apps) on every Start
                start_busy && start_cut   # a Start already opening clones in the background: cut it, this press starts fresh
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
