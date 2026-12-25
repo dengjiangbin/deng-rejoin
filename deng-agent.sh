@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-60"
-AGENT_LABEL="v1.4.0"
+AGENT_VERSION="2026.12.26-61"
+AGENT_LABEL="v1.4.1"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -604,7 +604,7 @@ rejoin_one(){ allowed "$1" || return 1; local url="$2"; launch_gate "$1"; busy_m
   cc_done "$1"
   app_open "$1" || return 1
   local i; for i in $(seq 1 20); do root "pidof '$1'" >/dev/null 2>&1 && break; sleep 1; done; sleep 5
-  root "am start -a android.intent.action.VIEW -d '$url' -p '$1'" >/dev/null 2>&1; local ok=$?; { [ "$FRONTED" = 1 ] || home_on_top; } && raise_others "$1"; return $ok; }
+  root "am start $FFM -a android.intent.action.VIEW -d '$url' -p '$1'" >/dev/null 2>&1; local ok=$?; { [ "$FRONTED" = 1 ] || home_on_top; } && raise_others "$1"; return $ok; }
 # Bring Termux up before a clone opens: the clone then lands on top and Termux stays open right behind it.
 # Closing a clone without disturbing the others: another running clone gets the focus first, so the window that
 # closes is not the top one and Android has no reason to bring the Home screen up. Only if Home still came up are the
@@ -1760,11 +1760,12 @@ ff_win(){ # should this clone open as an Android window?
       flog "windows switched on in Android: they work after this cloud phone is restarted once"
     else FF_SUP=0; fi; fi
   [ "$FF_SUP" = 1 ] && ! root "grep -q 'left\" value=' '/data/data/$1/shared_prefs/$1_preferences.xml'" >/dev/null 2>&1; }
-ff_state(){ root 'dumpsys activity activities' 2>/dev/null | awk -v p=":$1 " '/Task\{/{on=index($0" ",p)>0} on' | grep -oE 'mode=[a-z]+|mBounds=Rect\([^)]*\)|bounds=\[[^]]*\]\[[^]]*\]' | awk '!s[$0]++' | head -3 | tr '\n' ' '; }
-app_open(){ local c; if ff_win "$1"; then
+FFM=''   # what the last app_open used: the server link has to be opened the same way, or it brings the game back full screen
+app_open(){ local c; FFM=''; if ff_win "$1"; then FFM='--windowingMode 5'
     c=$(root "cmd package resolve-activity --brief -c android.intent.category.LAUNCHER '$1'" 2>/dev/null | tail -1 | tr -d '\r')
-    if [[ "$c" == */* ]]; then root "am start --windowingMode 5 -n '$c'" >/dev/null 2>&1
-      ( sleep 14; [ -f "$TOOL" ] && timeout 20 bash "$TOOL" --grid-slot "$1" </dev/null; flog "${1##*.}: window $(ff_state "$1")" ) >/dev/null 2>&1 &
+    if [[ "$c" == */* ]]; then root "am start $FFM -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n '$c'" >/dev/null 2>&1
+      # the tool checks the window again for a while (the link and the join can undo it) and notes it in ff.log
+      ( sleep 8; [ -f "$TOOL" ] && timeout 150 bash "$TOOL" --ff-keep "$1" </dev/null ) >/dev/null 2>&1 &
       return 0; fi; fi
   root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1'; }
 
@@ -2867,6 +2868,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
     root "grep -oE '<[a-z]+ name=\"(left|top|right|bottom|[A-Za-z_]*([Ff]loat|[Ww]indow|[Ss]ize|[Ww]idth|[Hh]eight)[A-Za-z_]*)\"[^>]*>' '$f'" 2>/dev/null | head -n 12 | sed 's/^/  /'
     printf '%s\n' "$acts" | awk -v p="$p" '/Task\{/{on=index($0,p)>0} on' | grep -oE '(mode=[a-z]+|windowingMode=[0-9a-z]+|bounds=\[[^]]*\]\[[^]]*\]|mBounds=Rect\([^)]*\))' | awk '!s[$0]++' | head -n 6 | tr '\n' ' ' | sed 's/^/  task: /'; echo
   done
+  echo "windows, as opened (clone, task mode, place on the screen, drawn or not):"; tail -n 40 "$L/ff.log" 2>/dev/null | sed 's/^/  /'
   echo "grid lines in the Termux log:"; grep -hE 'Grid|grid|Skip: |XML|floating' "$L"/*.log 2>/dev/null | tail -n 15 | sed 's/^/  /'
   echo; echo "===== INVENTORY ====="
   # the inventory reader in the clones: is it installed, what did it last say, which files did it write
