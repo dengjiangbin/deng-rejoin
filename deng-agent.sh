@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-32"
-AGENT_LABEL="v1.1.2"
+AGENT_VERSION="2026.12.25-33"
+AGENT_LABEL="v1.1.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -409,6 +409,15 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     if [ "$r" = 1 ] && [ "$st" != captcha ] && { [ "$st" = joining ] || [ "$st" = dc ]; }; then
       if face_check "$pkg" "$ps"; then st=facelock; fi
     elif [ -e "$FACED/$pkg" ]; then rm -f "$FACED/$pkg" "$FACED/$pkg.ev" 2>/dev/null; fi
+    # Signed out (honesty): a running clone that never got a native login can't join — it's sitting on Roblox's sign-in
+    # screen. Don't keep calling that "Joining" (which never becomes "In game") and misleading the dashboard. Once it's
+    # been open long enough that a real sign-in would already show (150s) and it's still not signed in, and it isn't a
+    # captcha/facelock wall, mark it signed-out so the website matches what's on the phone. In-game clones are signed in,
+    # so this only ever fires on joining/disconnected.
+    if [ "$r" = 1 ] && { [ "$st" = joining ] || [ "$st" = dc ]; }; then
+      of="${C616_CFG%/*}/opened/$pkg"; ot=$(stat -c %Y "$of" 2>/dev/null || echo 0)
+      [ "$ot" -gt 0 ] && [ $((now-ot)) -gt 150 ] && [ "$(clone_signed "$pkg")" != true ] && st=signout
+    fi
     # Rejoining: the monitor (or the website's rejoin button) is bringing back a clone that was in the game and dropped,
     # crashed or was closed. Its marker ~/.code616/rj/<pkg> is written when it decides to rejoin and cleared once back in game.
     of="$RJD/$pkg"
@@ -1602,18 +1611,26 @@ cookie_restore_auto(){
   api GET /api/device/cookie-bank; [ "$HTTP" = 200 ] || { echo 'could not read the account bank'; return 1; }
   local n; n=$(jq -r '.cookies | length' <<<"$RESP" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || { echo 'account bank is empty'; return 1; }
   echo "${#empties[@]} empty clone(s), $n account(s) in the bank"
-  local i=0 ok=0 cid ck
+  local ok=0 used=" " cid ck j p got injected
   for p in "${empties[@]}"; do
-    [ "$i" -lt "$n" ] || { echo "${p##*.}: no account left in the bank"; continue; }
-    cid=$(jq -r ".cookies[$i].id" <<<"$RESP" 2>/dev/null); ck=$(jq -r ".cookies[$i].cookie" <<<"$RESP" 2>/dev/null); i=$((i+1))
-    { [ -n "$ck" ] && [ "$ck" != null ]; } || { echo "${p##*.}: bank entry $cid has no cookie"; continue; }
-    echo "— ${p##*.} <- account #$cid"
-    # empty clone + not yet carrying our Door → build the injected clone first, so the Door is present to install the
-    # cookie in-process on launch. One-time per clone (then door_injected is true and this is skipped). Proven on A12:
-    # the injected clone boots clean and signs in natively, so this is ON by default now — Start injects + signs in by
-    # itself (the Lynx goal). Set INJECT=0 to turn auto-inject off; the manual Test door command still works regardless.
-    [ "$(cfg_num INJECT 1)" = 1 ] && { door_injected "$p" || { echo "${p##*.}: building injected clone (first time, a few min)…"; door_inject "$p" >/dev/null 2>&1; }; }
-    cookie_restore "$p" "$ck" && ok=$((ok+1))
+    got=0; injected=0
+    # Walk the bank for this clone: a dead/expired cookie no longer kills the whole sign-in — we fall through to the next
+    # account until one takes (or the bank runs out). cookie_restore validates the cookie cheaply BEFORE any launch, so a
+    # dead account fails fast; only a live cookie costs the launch+verify. Accounts used this run aren't tried again.
+    for (( j=0; j<n; j++ )); do
+      case "$used" in *" $j "*) continue ;; esac
+      cid=$(jq -r ".cookies[$j].id" <<<"$RESP" 2>/dev/null); ck=$(jq -r ".cookies[$j].cookie" <<<"$RESP" 2>/dev/null)
+      { [ -n "$ck" ] && [ "$ck" != null ]; } || { used="$used$j "; continue; }   # blank entry — skip, don't reuse it
+      echo "— ${p##*.} <- account #$cid"
+      # empty clone + not yet carrying our Door → build the injected clone first, so the Door is present to install the
+      # cookie in-process on launch. One-time per clone (then door_injected is true and this is skipped). Proven on A12:
+      # the injected clone boots clean and signs in natively (Start injects + signs in by itself — the Lynx goal). Only
+      # inject once per clone even if we try several accounts. Set INJECT=0 to turn auto-inject off; Test door still works.
+      [ "$injected" = 1 ] || { [ "$(cfg_num INJECT 1)" = 1 ] && { door_injected "$p" || { echo "${p##*.}: building injected clone (first time, a few min)…"; door_inject "$p" >/dev/null 2>&1; }; }; injected=1; }
+      if cookie_restore "$p" "$ck"; then used="$used$j "; ok=$((ok+1)); got=1; break
+      else used="$used$j "; echo "${p##*.}: account #$cid didn't take — trying the next account"; fi
+    done
+    [ "$got" = 1 ] || echo "${p##*.}: no working account left in the bank (refresh a cookie in the bank)"
   done
   # shortcut: distinct-within-this-run only; the lasting clone<->account map (so a clone keeps its account across
   # runs, like a non-root rival's account provider) belongs on the server and is wired once the method is proven.
