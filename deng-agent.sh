@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-63"
-AGENT_LABEL="v1.4.3"
+AGENT_VERSION="2026.12.26-65"
+AGENT_LABEL="v1.4.5"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -130,7 +130,7 @@ is_clone(){ [[ "$1" =~ ^com\.(moons|luarm)(\.|$) ]] && return 0; local w; for w 
 # open a roblox:// link. The link check is repeated at most every 5 minutes.
 load_apps(){ APPS=(); ALLPK=(); PICKED=(); INST=(); AUTOPK=(); local p w now
   while IFS= read -r p; do p=${p//$'\r'/}; allowed "$p" && INST+=("$p"); done \
-    < <(root 'pm list packages' | sed -n 's/^package://p' | LC_ALL=C sort -u)
+    < <({ root 'pm list packages' | sed -n 's/^package://p'; step_prepping; } | LC_ALL=C sort -u)
   now=$(date +%s)
   if [ $((now-HAND_AT)) -ge 300 ]; then HAND_AT=$now; HANDLERS=(); RBXL=()
     while IFS= read -r p; do allowed "$p" && HANDLERS+=("$p"); done \
@@ -377,12 +377,25 @@ optimize_device(){ local x; x=$(cfg_num RAMX 1)
         for p in \$(cmd package list packages -3 2>/dev/null | sed 's/^package://'); do case \"$keep\" in *\" \$p \"*) continue;; esac; pidof \"\$p\" >/dev/null 2>&1 && am kill \"\$p\" 2>/dev/null; done
         $([ "$x" = 1 ] && echo 'sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null;') true" >/dev/null 2>&1; }
 ram_protect_all(){ local now p pid oom stamp="$BASE/.ramprot"; now=$(date +%s)
+  # Only protect clones that are MEANT to be alive. With the monitor off (after a Stop) nothing should be running, so we
+  # protect nothing and let the low-memory killer reclaim any leftover a background service respawned — that stray clone
+  # was being pinned un-killable before, which is the "Stop, but apps still in RAM" bug.
+  [ "$(mon_on)" = true ] || return 0
   [ -f "$stamp" ] && [ $((now - $(cat "$stamp" 2>/dev/null || echo 0))) -lt 60 ] && return 0
   printf '%s' "$now" > "$stamp" 2>/dev/null
   [ "$(cfg_num RAMX 1)" = 1 ] && oom=-1000 || oom=-800
-  for p in "${APPS[@]}"; do nolua "$p" && continue
+  for p in "${APPS[@]}"; do nolua "$p" && continue; [ -f "$OFFD/$p" ] && continue   # stopped by hand: leave it reclaimable
     for pid in $(root "pidof '$p'" 2>/dev/null); do [[ "$pid" =~ ^[0-9]+$ ]] && root "echo $oom > /proc/$pid/oom_score_adj 2>/dev/null; true" >/dev/null 2>&1; done
   done; }
+# Stop pressed: hand the RAM back now instead of waiting for the system. Un-pin the clones we protected, kill any
+# background copy a persistent service left behind, and drop the page cache. $1 = one clone, empty = all.
+ram_release(){ local list=() p pid; if [ -n "${1:-}" ]; then list=("$1"); else list=("${APPS[@]}"); fi
+  for p in "${list[@]}"; do nolua "$p" && continue
+    for pid in $(root "pidof '$p'" 2>/dev/null); do [[ "$pid" =~ ^[0-9]+$ ]] && root "echo 200 > /proc/$pid/oom_score_adj 2>/dev/null; true" >/dev/null 2>&1; done
+    root "am kill $(fsu "$p")'$p' 2>/dev/null; true" >/dev/null 2>&1   # background-only kill: a mop-up after force-stop
+  done
+  rm -f "$BASE/.ramprot" 2>/dev/null
+  root "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; true" >/dev/null 2>&1; }
 probe_status(){
   local hl=''
   load_apps; exec_map
@@ -470,7 +483,8 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     # been open long enough that a real sign-in would already show (150s) and it's still not signed in, and it isn't a
     # captcha/facelock wall, mark it signed-out so the website matches what's on the phone. In-game clones are signed in,
     # so this only ever fires on joining/disconnected.
-    if [ "$r" = 1 ] && { [ "$st" = joining ] || [ "$st" = dc ]; }; then
+    if [ "$r" = 1 ] && { [ "$st" = joining ] || [ "$st" = dc ] || { [ "$st" = ingame ] && ! [[ "$mt" =~ ^[0-9]+$ ]]; }; }; then
+      # the last case: "In game" came only from the no-heartbeat default, so confirm a real native login before trusting it
       of="${C616_CFG%/*}/opened/$pkg"; ot=$(stat -c %Y "$of" 2>/dev/null || echo 0)
       [ "$ot" -gt 0 ] && [ $((now-ot)) -gt 150 ] && [ "$(clone_signed "$pkg")" != true ] && st=signout
     fi
@@ -491,6 +505,8 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     fi
     # Clearing cache: DENG closed this clone and is emptying Roblox's cache before it opens again (marker ~/.code616/cc/<pkg>)
     of="${C616_CFG%/*}/cc/$pkg"; [ -f "$of" ] && [ $((now - $(stat -c %Y "$of" 2>/dev/null || echo 0))) -lt 120 ] && st=clearing
+    # preparing / waiting its turn / cookie going in: only for the website, the rest of the agent keeps the plain state
+    local bst=$st; step_of "$pkg" "$st" "$r" "$ps"; [ -z "$STEP_ST" ] || st=$STEP_ST
     # the map the clone is in (its heartbeat says so while in the game); kept while it loads or moves server
     if [ "$r" != 1 ]; then unset "PLACE[$pkg]"; elif [ "$pk" = p ] && [[ "$pv" =~ ^[0-9]{3,20}$ ]]; then PLACE[$pkg]=$pv; fi
     # which server instance it is in (j), players there (n), server max (m), private server (s): tool v0.2.8+ heartbeat.
@@ -503,8 +519,8 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     fi
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="${SD_NAME:-Delta}"; exr=delta;; arceus) exn="${ARX_NAME:-Arceus X}";; esac
     nolua "$pkg" && exn='Roblox'   # the plain Roblox app: watched by its app only   # name on the sticker (the real executor); shared Delta reports as delta
-    hl+="$pkg $st $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end)')','
+    hl+="$pkg $bst $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
+    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)')','
   done <<< "$raw"
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
@@ -534,6 +550,41 @@ probe_sys(){
     '{cpu:$cpu,cores:$cores,ram_total:$rt,ram_used:(if $rt!=null and $ra!=null then $rt-$ra else null end),disk_total:$dk[0],disk_used:$dk[1]} + (if $os != "" then {os:$os} else {} end)' 2>/dev/null \
     || printf '{}'
 }
+
+# ---------- what a Start is doing with each clone ----------
+# The long steps before a clone opens are written to small files, so the website shows them instead of a stuck "Starting":
+#   step/<pkg>   "prep <pid> <since> <from%> <to%> <seconds expected>" | "cookie <pid>" | "fail <time>"
+#   step/q/<pkg> "<pid> <2/3>" (its place in this Start)
+# A step only counts while the process that wrote it lives, so a killed Start never leaves one behind.
+STEPD="$BASE/step"
+step_put(){ local p="$1"; shift; mkdir -p "$STEPD" && printf '%s\n' "$*" > "$STEPD/.$p.t" && mv -f "$STEPD/.$p.t" "$STEPD/$p"; }
+step_off(){ rm -f "$STEPD/$1"; }
+# pkg name from to seconds: the next part of preparing a clone. How long each part took is kept, so the % fits this phone.
+step_prep(){ local now k t; now=$(date +%s)
+  if [ -n "${STEP_K:-}" ]; then mkdir -p "$STEPD/t" && printf '%s' $((now - STEP_T)) > "$STEPD/t/$STEP_K"; fi
+  STEP_K="$2"; STEP_T=$now; [ -n "$2" ] || return 0
+  t=$(cat "$STEPD/t/$2" 2>/dev/null); [[ "$t" =~ ^[0-9]+$ ]] || t=$5; [ "$t" -gt 0 ] || t=1
+  step_put "$1" prep "$BASHPID" "$now" "$3" "$4" "$t"; }
+# a clone being prepared is uninstalled for a few seconds: it stays in the list meanwhile
+step_prepping(){ local f k a; for f in "$BASE/step"/com.*; do [ -f "$f" ] || continue; read -r k a _ < "$f" 2>/dev/null; [ "$k" = prep ] && kill -0 "$a" 2>/dev/null && printf '%s\n' "${f##*/}"; done; true; }
+step_pct(){ local e=$(( $(date +%s) - $1 )) f; [ $e -ge 0 ] || e=0; f=$(( e * 100 / $4 )); [ $f -le 95 ] || f=95; echo $(( $2 + ($3 - $2) * f / 100 )); }
+# pkg, state so far, running -> sets STEP_ST (prep / cookie / queue / fail, or empty) and STEP_X ("45", "2/3")
+step_of(){ local k='' a='' b='' c='' d='' e=''; STEP_ST=''; STEP_X=''
+  [ -f "$STEPD/$1" ] && read -r k a b c d e < "$STEPD/$1" 2>/dev/null
+  case "$k" in
+    prep) kill -0 "$a" 2>/dev/null && { STEP_ST=prep; STEP_X=$(step_pct "$b" "$c" "$d" "$e"); return 0; };;
+    cookie) case "$2" in ingame|idle|captcha|facelock) ;; *) kill -0 "$a" 2>/dev/null && { STEP_ST=cookie; return 0; };; esac;;
+    fail) if [ "$3" = 1 ]; then step_off "$1"; fi;;
+  esac
+  [ "$2" = standby ] || { # opened by this Start (not one still open from before): its turn is over
+    [ "$3" = 1 ] && start_busy && [[ "${4:-}" =~ ^[0-9]+$ ]] && [ "$4" -ge "$(stat -c %Y "$STEPD/q/$1" 2>/dev/null || echo 9999999999)" ] && rm -f "$STEPD/q/$1"; return 0; }
+  if [ -f "$STEPD/q/$1" ]; then read -r a b < "$STEPD/q/$1" 2>/dev/null
+    { kill -0 "$a" 2>/dev/null || start_busy; } && { STEP_ST=queue; STEP_X=$b; return 0; }; fi
+  [ "$k" = fail ] && [ ! -f "$OFFD/$1" ] && STEP_ST=fail; return 0; }
+q_begin(){ local p i=0 n=0 l=(); rm -rf "$STEPD/q"; mkdir -p "$STEPD/q"   # $1=1: clones that are open are closed and opened again too
+  for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; [ "$1" = 1 ] || ! root "pidof '$p'" >/dev/null 2>&1 || continue; l+=("$p"); done
+  n=${#l[@]}; for p in "${l[@]}"; do i=$((i+1)); printf '%s %s\n' "$BASHPID" "$i/$n" > "$STEPD/q/$p"; done; }
+q_out(){ [ -f "$OFFD/$1" ] && [ ! -f "$STEPD/q/$1" ]; }   # stopped with its own ■ while it was waiting
 
 # ---------- command execution ----------
 # Before a stopped clone is (re)launched, put it back in its grid slot (same math as
@@ -1418,7 +1469,8 @@ cookie_who(){ local r code i
     [ "$code" = 200 ] && jq -e '.id' <<<"$WHO" >/dev/null 2>&1 && return 0
     case "$code" in 401|403) jq -e '.errors' <<<"$WHO" >/dev/null 2>&1 && return 2;; esac
   done; return 4; }
-cookie_restore(){
+cookie_restore(){ local rc; allowed "$1" && step_put "$1" cookie "$BASHPID"; cookie_seed "$@"; rc=$?; step_off "$1"; return $rc; }
+cookie_seed(){
   local pkg="$1" ck="$2"
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
@@ -1474,7 +1526,7 @@ cookie_restore(){
   open_one "$pkg" >/dev/null 2>&1
   local i signed=false
   for i in $(seq 1 12); do sleep 5; SIGNED_T[$pkg]=0; [ "$(clone_signed "$pkg")" = true ] && { signed=true; break; }; done
-  if [ "$signed" = true ]; then
+  if [ "$signed" = true ]; then step_off "$pkg"   # signed in: from here it is opening and joining like any clone
     echo "${pkg##*.}: ✓ signed in natively — restore works"
     # Last mile of the Lynx goal: it's signed in but sitting at the Roblox lobby. Send it into the configured game now
     # (same deep-link join the monitor uses) so it goes lobby → map instead of idling at home. If no place/server is set,
@@ -1541,11 +1593,18 @@ door_stale(){ local p="$1" r
 # Called at the top of every Start path: if the clone's door is behind, force-rebuild it with the current injector BEFORE
 # it launches, so an injector fix rolls out on the next Start. A rebuild reinstalls the clone (its session resets), so the
 # normal Start auto-sign-in brings it back from the bank. No-op unless auto-inject is on and the clone is actually stale.
+# A rebuild (pm uninstall + reinstall for the floating fix) wipes the clone's native session, so a clone that the member
+# signed in by hand would come back empty. Bank its own live cookie first (the account's own cookie, read from this
+# clone's cookie store on disk), so the auto sign-in can put the SAME account straight back after the rebuild. Idempotent
+# on the server (same cookie is re-tagged, not duplicated); only for a clone that really is signed in right now.
+bank_live(){ [ "$(cfg_num AUTOBANK 1)" = 1 ] || return 0; is_clone "$1" || return 0
+  [ "$(clone_signed "$1")" = true ] || return 0; local r; r=$(capture_one "$1" 2>/dev/null | tr '\n' ' ' | cut -c1-120)
+  dlog "pre-rebuild bank ${1##*.}: ${r:-no cookie}"; }
 door_refresh(){ local p="$1" sdk rev ap
   [ "$(cfg_num INJECT 1)" = 1 ] || return 0
   is_clone "$p" || return 0
   # Missing Door → inject it (needed for sign-in). This is the only case where we touch a clone that isn't already injected.
-  door_injected "$p" || { door_inject "$p" >/dev/null 2>&1; return 0; }
+  door_injected "$p" || { bank_live "$p"; door_inject "$p" >/dev/null 2>&1; return 0; }
   # Already injected: NEVER reinstall a working, signed-in clone unless rebuilding actually buys something. The only reason
   # to rebuild is the A12 floating fix — and that only matters if this clone ACTUALLY carries AppCloner's floating runtime
   # (assets/natives_sec_blob.dat). Clones cloned without "Floating app" have nothing to float, so reinstalling them would
@@ -1559,7 +1618,7 @@ door_refresh(){ local p="$1" sdk rev ap
   fi
   dlog "${p##*.}: A12 floating clone — rebuilding to injector rev $INJECTOR_REV before launch…"
   echo "${p##*.}: updating clone to the floating build (a few min), then signing back in…"
-  door_inject "$p" 1 >/dev/null 2>&1; }
+  bank_live "$p"; door_inject "$p" 1 >/dev/null 2>&1; }
 
 door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); still need keytool+apksigner to sign
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
@@ -1577,7 +1636,18 @@ door_grant(){ local p="$1" cur
   root "appops set --user 0 '$p' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; appops set '$p' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; cmd appops set '$p' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; pm grant '$p' android.permission.READ_EXTERNAL_STORAGE 2>/dev/null; pm grant '$p' android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null; true" >/dev/null 2>&1
   cur=$(root "appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null; cmd appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null" 2>/dev/null)
   dlog "${p##*.}: all-files access → $(printf '%s' "$cur" | grep -oiE 'allow|ignore|deny|default' | head -1 || echo '?')"; }
-door_inject(){
+# One build at a time: Start and the auto sign-in both prepare clones, in the same scratch folder. The second one waits,
+# and finds the clone ready.
+door_inject(){ local lk="$BASE/door/inj.lk" h rc k=''; mkdir -p "$BASE/door"
+  until mkdir "$lk" 2>/dev/null; do h=$(cat "$lk/pid" 2>/dev/null)
+    if [[ "$h" =~ ^[0-9]+$ ]]; then kill -0 "$h" 2>/dev/null || rm -rf "$lk"
+    elif [ $(( $(date +%s) - $(stat -c %Y "$lk" 2>/dev/null || date +%s) )) -gt 10 ]; then rm -rf "$lk"; fi; sleep 1; done
+  echo "$BASHPID" > "$lk/pid"; STEP_K=''
+  door_build "$@"; rc=$?
+  rm -rf "$lk"; STEP_K=''; read -r k _ 2>/dev/null < "$STEPD/$1"
+  if [ "$k" = prep ]; then if [ $rc = 0 ]; then step_off "$1"; else step_put "$1" fail "$(date +%s)"; fi; fi
+  return $rc; }
+door_build(){
   local pkg="$1" force="${2:-0}" D="$BASE/door" W="$BASE/door/w-inj" uid; uid=$(id -u)
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
@@ -1599,12 +1669,14 @@ door_inject(){
   fi
   mkdir -p "$D/ready" 2>/dev/null; rm -f "$D/ready/$pkg"; DOORJ_T[$pkg]=0   # fresh (re)build → boot not yet verified
   dlog "${pkg##*.}: injecting provider (pulling the clone apk, a few min)…"
+  step_prep "$pkg" tools 0 10 4
   door_tools || { dlog "${pkg##*.}: tool setup failed (need keytool, apksigner)"; echo 'tools missing'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { dlog 'fetch dengject.py failed'; echo fail; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { dlog 'fetch door dex failed'; echo fail; return 1; }
   # smali/baksmali (self-contained, ~2MB each) for the in-dex onCreate hook — cached after the first fetch, run with the phone's java
   [ -s "$D/baksmali.jar" ] || curl -fsSL -m 180 "$DOOR_RAW/tools/baksmali.jar" -o "$D/baksmali.jar" 2>/dev/null || { dlog 'fetch baksmali failed'; echo fail; return 1; }
   [ -s "$D/smali.jar" ]   || curl -fsSL -m 180 "$DOOR_RAW/tools/smali.jar"   -o "$D/smali.jar"   2>/dev/null || { dlog 'fetch smali failed'; echo fail; return 1; }
+  step_prep "$pkg" copy 10 20 3
   # Source apk: the cached CLEAN original when rebuilding an injected clone; otherwise pull the installed clone — and if
   # that pulled clone is not yet injected it IS the clean original, so cache it for a future rebuild.
   if [ -s "$D/orig/$pkg.apk" ] && { [ "$force" = 1 ] || door_injected "$pkg"; }; then
@@ -1616,20 +1688,26 @@ door_inject(){
     [ -s "$W/in.apk" ] && cp "$W/in.apk" "$D/orig/$pkg.apk" 2>/dev/null   # clean original (not yet injected) → cache it
   fi
   [ -s "$W/in.apk" ] || { dlog "${pkg##*.}: apk pull failed"; echo fail; return 1; }
+  step_prep "$pkg" build 20 60 12
   python3 "$D/dengject.py" "$W/in.apk" "$W/out.apk" "$D/door.dex" "$pkg" "$D" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
   [ -s "$W/out.apk" ] || { dlog "${pkg##*.}: injected apk missing"; echo fail; return 1; }
   if [ ! -f "$D/deng.jks" ]; then
     keytool -genkeypair -keystore "$D/deng.jks" -storepass dengrejoin -keypass dengrejoin -alias deng -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=DENG' >>"$BASE/agent.log" 2>&1
     [ -f "$D/deng.jks" ] || { dlog "${pkg##*.}: keytool could not create the keystore"; echo fail; return 1; }
   fi
+  step_prep "$pkg" sign 60 78 5
   rm -f "$W/signed.apk"
   apksigner sign --ks "$D/deng.jks" --ks-pass pass:dengrejoin --key-pass pass:dengrejoin --out "$W/signed.apk" "$W/out.apk" >>"$BASE/agent.log" 2>&1
   [ -s "$W/signed.apk" ] || { dlog "${pkg##*.}: apksigner failed"; echo fail; return 1; }
+  step_prep "$pkg" install 78 100 6
   root "pm uninstall '$pkg'" >/dev/null 2>&1
   local t="/data/local/tmp/deng_door_$$.apk" out
   out=$(root "cp '$W/signed.apk' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
   rm -f "$W/in.apk" "$W/out.apk" "$W/signed.apk"
-  if grep -q '^Success' <<<"$out"; then rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; DOORJ_T[$pkg]=0
+  # it did not install and the old one is already removed: put the original back, so the clone is never lost
+  if ! grep -q '^Success' <<<"$out" && ! root "pm path '$pkg'" 2>/dev/null | grep -q '^package:' && [ -s "$D/orig/$pkg.apk" ]; then
+    root "cp '$D/orig/$pkg.apk' '$t' && chmod 644 '$t' && pm install -d -g '$t' 2>&1; rm -f '$t'" 2>&1 | grep -q '^Success' && dlog "${pkg##*.}: original apk put back" || dlog "${pkg##*.}: the original apk did not install either"; fi
+  if grep -q '^Success' <<<"$out"; then step_prep "$pkg" ''; rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; DOORJ_T[$pkg]=0
     mkdir -p "$BASE/door/inj"; root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1 > "$BASE/door/inj/$pkg"   # mark injected (path self-invalidates on reinstall)
     printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$pkg.rev"   # stamp the injector rev this door was built at (for stale-rebuild on Start)
     door_grant "$pkg"; dlog "${pkg##*.}: ✓ injected clone installed (+ all-files access granted)"; echo injected; return 0; fi
@@ -1752,10 +1830,12 @@ cookie_restore_auto(){
   for q in "${APPS[@]}"; do is_clone "$q" || continue; case " ${empties[*]} " in *" $q "*) continue;; esac
     qu=$(user_of "$q" 2>/dev/null); [ -n "$qu" ] && taken="$taken${qu,,} "; done
   for p in "${empties[@]}"; do
+    [ -z "${CR_SI:-}" ] || [ "$(intent_get all)" = "$CR_SI" ] || { echo 'auto sign-in stopped: Stop was pressed'; return 1; }
     got=0; injected=0; miss=0; again=()
     # A dead cookie costs one quick check and the next one is tried, with no limit. A LIVE cookie that will not go in
     # 3 times means the clone is the problem: stop there and leave those accounts for the other clones.
     while :; do
+      [ -z "${CR_SI:-}" ] || [ "$(intent_get all)" = "$CR_SI" ] || { echo 'auto sign-in stopped: Stop was pressed'; return 1; }
       [ "$at" -lt "${#ids[@]}" ] || bank_more || break
       cid=${ids[$at]}; ck=${cks[$at]}; local anm=${nms[$at]} alo; alo=${anm,,}; at=$((at+1))
       if [ -n "$alo" ]; then case "$taken" in *" $alo "*) echo "— ${p##*.}: skipping @$anm (already signed in on another clone)"; continue;; esac; fi
@@ -1840,6 +1920,10 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # and door/out.apk — the bake wiped the inject's build before it installed, so the clone launched WITHOUT the
                # Door and no account could sign in. The bake (AppCloner path) is pointless when we inject directly.
                if [ "$(cfg_num INJECT 1)" != 1 ]; then ( door_bake 2>&1 | while IFS= read -r l; do printf '[%s]   bake: %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done ) >> "$BASE/agent.log" 2>&1 & fi
+               # A long preparation can be cut by a Stop (or a newer Start): $si is the order this Start was given in.
+               local si rs=0; si=$(intent_get all); load_apps
+               { [ "$(jq -r '.restart // 0' <<<"$pl")" = 1 ] || [ "$(mon_on)" != true ]; } && rs=1
+               q_begin $rs; mkdir -p "$STEPD"; echo "$BASHPID" > "$STEPD/.preparing"
                # EXPERIMENTAL real-flow test: when the payload carries autosignin (the server sets it only for the
                # superadmin's Start), wait for the clones to boot, then sign every still-empty clone in from the bank.
                # Everything is logged to agent.log, so the result shows on the website Log and in the diagnostic.
@@ -1849,6 +1933,9 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  # and verifies each clone itself, so it needs them installed, not fully booted). Cap at 30s so a slow boot
                  # still proceeds. A clone that needs injecting is uninstalled+rebuilt anyway, so a long pre-wait is wasted.
                  ( waited=0
+                   # not while clones are still being prepared: the Start opens them after that
+                   while [ -f "$STEPD/.preparing" ] && kill -0 "$(cat "$STEPD/.preparing" 2>/dev/null)" 2>/dev/null; do sleep 2; done
+                   [ "$(intent_get all)" = "$si" ] || exit 0; CR_SI=$si
                    while [ "$waited" -lt 30 ]; do sleep 5; waited=$((waited+5))
                      [ "$waited" -ge 10 ] && [ -n "$(root "pidof com.moons.litesb com.moons.litesc com.moons.litesd 2>/dev/null" 2>/dev/null)" ] && break
                    done
@@ -1861,7 +1948,9 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # Roll out an injector update: rebuild any clone whose door is behind THIS agent's INJECTOR_REV before it
                # launches (no-op once every clone is current). Held clones are left alone. Synchronous on purpose — the
                # rebuilt clones must be in place before the launch + auto-sign-in below.
-               for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; is_clone "$p" && door_refresh "$p"; done
+               for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; q_out "$p" && continue
+                 [ "$(intent_get all)" = "$si" ] || break; is_clone "$p" && door_refresh "$p"; done
+               [ "$(intent_get all)" = "$si" ] || { rm -f "$STEPD/.preparing"; echo 'stopped by a newer Start/Stop'; return 1; }
                # After an agent update, give Auto private server one fresh try per version: clear the "no free PS → public"
                # block an earlier bad join link set, so this version's link logic is retried instead of staying on public.
                [ "$(cat "$BASE/.psreset.ver" 2>/dev/null)" = "$AGENT_VERSION" ] || { printf '%s' "$AGENT_VERSION" > "$BASE/.psreset.ver" 2>/dev/null; rm -f "$PS_CACHE"/* 2>/dev/null; }   # also drops stale cached links so a fresh one is minted
@@ -1869,6 +1958,8 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # there (cached afterwards: only the first Start pays these few seconds). Empty clones are skipped by auto_ps.
                [ "$(cfg_num AUTOPS 0)" = 1 ] && for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] || { is_clone "$p" && want_url "$p" >/dev/null 2>&1; }; done
                root "pkill -f '[c]om.deng.rejoin.Mirror'" >/dev/null 2>&1   # idle helper left by v1.3.2-1.3.5 (~125 MB)
+               rm -f "$STEPD/.preparing"
+               [ "$(intent_get all)" = "$si" ] || { echo 'stopped by a newer Start/Stop'; return 1; }
                optimize_device   # free RAM/CPU for the clones (animations off + kill cached background apps) on every Start
                start_busy && start_cut   # a Start already opening clones in the background: cut it, this press starts fresh
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
@@ -1900,6 +1991,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # only when the website asked to restart: close clones already running first so they open fresh; otherwise leave running clones alone
                # the monitor already looks after clones started one by one (▶ on a clone): open the clones that are not
                # running yet, one after another like the Termux Start, and leave the running ones alone (a restart closes them first)
+               local qo=''; for p in "${APPS[@]}"; do q_out "$p" && qo="$qo $p"; done   # stopped one by one meanwhile: these stay closed
                if [ "$(mon_on)" = true ]; then
                  local t0; rm -f "$BASE/.start.cut" "$BASE/.start.n"
                  if [ "$(jq -r '.restart // 0' <<<"$pl" 2>/dev/null)" = 1 ]; then   # off marks first, so the monitor does not rejoin them
@@ -1907,12 +1999,12 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  fi
                  t0=$(date +%s); sleep 1
                  local nop=0 DELAY mins
-                 for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; root "pidof '$p'" >/dev/null 2>&1 && continue; nop=$((nop+1)); done
+                 for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; [[ "$qo " == *" $p "* ]] && continue; root "pidof '$p'" >/dev/null 2>&1 && continue; nop=$((nop+1)); done
                  DELAY=$(clone_delay)
                  # Opens the clones that are not running yet, one per launch delay. Runs on its own (the batch can
                  # outlast any single command), so we answer right away; a self-deadline ends it if it ever stalls.
                  ( dl=$(( $(date +%s) + 240 + nop * (DELAY + 90) )); n=0; first=1
-                   for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; root "pidof '$p'" >/dev/null 2>&1 && continue
+                   for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; [[ "$qo " == *" $p "* ]] && continue; root "pidof '$p'" >/dev/null 2>&1 && continue
                      [ "$(date +%s)" -ge "$dl" ] && break
                      [ $first = 1 ] || sleep "$DELAY"; first=0
                      # stopped with its own ■ while this Start was opening the others: stays closed
@@ -1946,6 +2038,8 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                  # Start cut off at a few clones). So it runs on its own and we answer right away; the monitor keeps
                  # every clone up afterwards. stdout/stderr go to a file, so this child does not hold the reply open.
                  timeout "$budget" bash "$HOME/code616.sh" --start-quiet </dev/null > "$BASE/.start.out" 2>&1 & echo $! > "$BASE/.start.pid"
+                 # the tool's Start forgets every "stopped" mark first: put back those of clones stopped while they waited
+                 [ -z "$qo" ] || ( for _ in $(seq 1 60); do for p in $qo; do [ -f "$OFFD/$p" ] || { for p in $qo; do off_mark "$p"; done; exit 0; }; done; sleep 0.5; done ) >/dev/null 2>&1 &
                  for _ in 1 2 3 4 5 6 7 8; do start_busy || break; sleep 1; done
                  if start_busy; then
                    mins=$(( (nop * (DELAY + 90) + 59) / 60 ))
@@ -1959,17 +2053,18 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                fi
                DELAY=$(clone_delay); for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; root "pidof '$p'" >/dev/null 2>&1 && continue
                  url=$(want_url "$p"); if [ -n "$url" ]; then rejoin_one "$p" "$url" || ok=0; else open_one "$p" || ok=0; fi; sleep "$DELAY"; done; echo "opened ${#APPS[@]}";;
-    stop_all)  # the website Stop: monitor off first (or it would rejoin them), then every clone closed
+    stop_all)  rm -rf "$STEPD/q"; for p in "${APPS[@]}"; do grep -q '^cookie' "$STEPD/$p" 2>/dev/null && step_off "$p"; done
+               # the website Stop: monitor off first (or it would rejoin them), then every clone closed
                # A Stop always ENDS the run, even when nothing is open (every Delta clone waiting for its key): monitor
                # off, every clone closed and on standby, the key check reset so the next Start begins a fresh run.
                if [ -f "$HOME/code616.sh" ] && timeout 20 bash "$HOME/code616.sh" --caps 2>/dev/null </dev/null | grep -q '^stop:1'; then
                  out=$(timeout 60 bash "$HOME/code616.sh" --stop-quiet </dev/null 2>&1 | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | tr -d '\r')
                  n=$(grep -oE 'Dihentikan [0-9]+' <<<"$out" | grep -oE '[0-9]+')
-                 if [ -n "$n" ]; then [ "$(mon_on)" = true ] && mon_off; kw_stopped; sleep 1; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off"; return 0; fi
+                 if [ -n "$n" ]; then [ "$(mon_on)" = true ] && mon_off; kw_stopped; ram_release; sleep 1; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off"; return 0; fi
                fi
                [ "$(mon_on)" = true ] && mon_off
                n=0; for p in "${APPS[@]}"; do kw_alive "$p" && n=$((n+1)); root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; done
-               kw_stopped; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off — every clone on standby";;
+               kw_stopped; ram_release; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off — every clone on standby";;
     rejoin_all) ( door_bake 2>&1 | while IFS= read -r l; do printf '[%s]   bake: %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done ) >> "$BASE/agent.log" 2>&1 &   # auto-bake non-baked packages, background
                 DELAY=$(clone_delay); local n=0
                local o=0; for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; url=$(want_url "$p")
@@ -1991,12 +2086,14 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     door_test) door_test; return $?;;  # TEST: inject one clone + capture Byfron reaction
     delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     install_apk) ( apk_job "$pl" ) >/dev/null 2>&1 & echo 'install started'; return 0;;
-    start_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; is_clone "$pkg" && door_refresh "$pkg"   # rebuild if the injector is newer than this clone's door
+    start_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; local si="$(intent_get all) $(intent_get "$pkg")"
+               is_clone "$pkg" && door_refresh "$pkg"   # rebuild if the injector is newer than this clone's door
+               [ "$(intent_get all) $(intent_get "$pkg")" = "$si" ] || { echo 'stopped by a newer Start/Stop'; return 1; }
                url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
                if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi || { echo 'failed'; return 1; }
                mon_for "$pkg"; echo "started $pkg, monitor on";;
-    stop_clone)  pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; off_mark "$pkg"; quiet_stop "$pkg"
+    stop_clone)  pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; off_mark "$pkg"; rm -f "$STEPD/q/$pkg"; quiet_stop "$pkg"; ram_release "$pkg"
                termux_guard; others_up "$pkg" || termux_front   # other clones running: nothing else on screen moves
                if all_off; then mon_off; echo "stopped $pkg, monitor off (no package left to look after)"; else echo "stopped $pkg"; fi;;   # Termux back, the other running clones on top of it
     rejoin_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"
