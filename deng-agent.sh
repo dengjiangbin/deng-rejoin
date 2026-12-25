@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-47"
-AGENT_LABEL="v1.2.7"
+AGENT_VERSION="2026.12.25-48"
+AGENT_LABEL="v1.2.8"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1665,7 +1665,13 @@ cookie_restore_auto(){
   api GET /api/device/cookie-bank; [ "$HTTP" = 200 ] || { echo 'could not read the account bank'; return 1; }
   local n; n=$(jq -r '.cookies | length' <<<"$RESP" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || { echo 'account bank is empty'; return 1; }
   echo "${#empties[@]} empty clone(s), $n account(s) in the bank"
-  local ok=0 used=" " cid ck j p got injected
+  # Don't put one account on two clones. Seed 'taken' with the usernames already signed into the OTHER clones on this
+  # phone, and add each account we assign — so a clone never grabs an account another clone is using (the litesb+litesd
+  # both-NNoitraa23347 bug). Usernames compared lowercase; a blank name (never verified) can't be matched, so it falls
+  # through to the normal validate.
+  local ok=0 used=" " cid ck j p got injected taken=" " q qu
+  for q in "${APPS[@]}"; do is_clone "$q" || continue; case " ${empties[*]} " in *" $q "*) continue;; esac
+    qu=$(user_of "$q" 2>/dev/null); [ -n "$qu" ] && taken="$taken${qu,,} "; done
   for p in "${empties[@]}"; do
     got=0; injected=0
     # Walk the bank for this clone: a dead/expired cookie no longer kills the whole sign-in — we fall through to the next
@@ -1675,13 +1681,15 @@ cookie_restore_auto(){
       case "$used" in *" $j "*) continue ;; esac
       cid=$(jq -r ".cookies[$j].id" <<<"$RESP" 2>/dev/null); ck=$(jq -r ".cookies[$j].cookie" <<<"$RESP" 2>/dev/null)
       { [ -n "$ck" ] && [ "$ck" != null ]; } || { used="$used$j "; continue; }   # blank entry — skip, don't reuse it
+      local anm alo; anm=$(jq -r ".cookies[$j].name // empty" <<<"$RESP" 2>/dev/null); alo=${anm,,}
+      if [ -n "$alo" ]; then case "$taken" in *" $alo "*) echo "— ${p##*.}: skipping @$anm (already signed in on another clone)"; used="$used$j "; continue;; esac; fi
       echo "— ${p##*.} <- account #$cid"
       # empty clone + not yet carrying our Door → build the injected clone first, so the Door is present to install the
       # cookie in-process on launch. One-time per clone (then door_injected is true and this is skipped). Proven on A12:
       # the injected clone boots clean and signs in natively (Start injects + signs in by itself — the Lynx goal). Only
       # inject once per clone even if we try several accounts. Set INJECT=0 to turn auto-inject off; Test door still works.
       [ "$injected" = 1 ] || { [ "$(cfg_num INJECT 1)" = 1 ] && { door_injected "$p" || { echo "${p##*.}: building injected clone (first time, a few min)…"; door_inject "$p" >/dev/null 2>&1; }; }; injected=1; }
-      if cookie_restore "$p" "$ck"; then used="$used$j "; ok=$((ok+1)); got=1; break
+      if cookie_restore "$p" "$ck"; then used="$used$j "; [ -n "$alo" ] && taken="$taken$alo "; ok=$((ok+1)); got=1; break
       else local rc=$?; used="$used$j "
         if [ "$rc" = 2 ]; then api POST /api/device/cookie-dead "$(jq -nc --argjson id "$cid" '{id:$id}')" >/dev/null 2>&1
           echo "${p##*.}: account #$cid is signed out — marked Dead in the bank, trying the next account"
