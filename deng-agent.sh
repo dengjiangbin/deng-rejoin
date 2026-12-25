@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-65"
-AGENT_LABEL="v1.4.5"
+AGENT_VERSION="2026.12.26-66"
+AGENT_LABEL="v1.4.6"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1469,6 +1469,38 @@ cookie_who(){ local r code i
     [ "$code" = 200 ] && jq -e '.id' <<<"$WHO" >/dev/null 2>&1 && return 0
     case "$code" in 401|403) jq -e '.errors' <<<"$WHO" >/dev/null 2>&1 && return 2;; esac
   done; return 4; }
+# ---- scan a fresh upload fast ----
+# Uploaded cookies arrive in the bank as 'new' (the server can't check them — wrong region resets them). The owner's
+# phone checks them from its OWN connection: one lightweight Roblox call each, many at once, report live/dead + name back
+# through cookie-result (same endpoint the sign-in uses). Runs in the background so it never holds up the heartbeat.
+COOKIE_SCAN_AT=12   # cookies checked at the same time
+cookie_scan_one(){ local id="$1" ck="$2" rr code body
+  rr=$(curl -sS -m 15 -w '\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$ck" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
+  code=${rr##*$'\n'}; body=${rr%$'\n'*}
+  if [ "$code" = 200 ] && jq -e '.id' <<<"$body" >/dev/null 2>&1; then
+    jq -nc --argjson id "$id" --argjson u "$(jq '.id' <<<"$body")" --arg n "$(jq -r '.name // ""' <<<"$body")" --arg d "$(jq -r '.displayName // ""' <<<"$body")" '{id:$id,ok:true,rb_id:$u,name:$n,display:$d}'
+  elif [ "$code" = 401 ] || [ "$code" = 403 ]; then jq -nc --argjson id "$id" '{id:$id,dead:true}'   # Roblox says signed out
+  else jq -nc --argjson id "$id" --argjson c "${code:-0}" '{id:$id,code:$c}'; fi; }   # couldn't verify (throttle/network): kept 'new', retried later
+cookie_scan_run(){ local dir end total=0 nc n id ck
+  dir=$(mktemp -d); end=$(( $(date +%s) + 240 ))   # a run is capped at 4 min / 1200 cookies so it can never run away
+  while [ "$(date +%s)" -lt "$end" ] && [ "$total" -lt 1200 ]; do
+    api GET /api/device/cookie-scan?n=30; [ "$HTTP" = 200 ] || break
+    nc=$(jq '.cookies | length' <<<"$RESP" 2>/dev/null); [ "${nc:-0}" -gt 0 ] 2>/dev/null || break
+    rm -f "$dir"/r.* 2>/dev/null; n=0
+    while IFS=$'\t' read -r id ck; do [ -n "$id" ] || continue
+      ( cookie_scan_one "$id" "$ck" > "$dir/r.$id" ) &
+      n=$((n+1)); [ $((n % COOKIE_SCAN_AT)) = 0 ] && wait
+    done < <(jq -r '.cookies[] | [(.id|tostring), .cookie] | @tsv' <<<"$RESP" 2>/dev/null)
+    wait
+    cat "$dir"/r.* 2>/dev/null | jq -sc '{results: .}' > "$dir/rep" 2>/dev/null
+    [ -s "$dir/rep" ] && api POST /api/device/cookie-result "$(cat "$dir/rep")"
+    total=$((total + n)); [ "${nc:-0}" -lt 30 ] && break   # last (partial) batch: nothing more to pull
+  done
+  rm -rf "$dir"; }
+cookie_scan_tick(){ [ "$(cfg_num AUTOSCAN 1)" = 1 ] || return 0
+  [ -f "$BASE/.wbusy" ] && return 0   # a command (e.g. a Start, which also talks to Roblox) is running: don't add load
+  local lf="$BASE/.scan.pid" p; p=$(cat "$lf" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && return 0
+  ( echo $BASHPID > "$lf"; cookie_scan_run; rm -f "$lf" ) >/dev/null 2>&1 & }
 cookie_restore(){ local rc; allowed "$1" && step_put "$1" cookie "$BASHPID"; cookie_seed "$@"; rc=$?; step_off "$1"; return $rc; }
 cookie_seed(){
   local pkg="$1" ck="$2"
@@ -3445,6 +3477,7 @@ loop(){
     if [ $((tick % 2)) = 0 ]; then key_heal; kw_tick; elif [ "$(kw_get phase)" != ok ]; then kw_tick; fi   # ~10s, ~5s while a key check runs: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
+    if [ "$HTTP" = 200 ] && [ $((tick % 3)) = 1 ]; then cookie_scan_tick; fi   # check a fresh cookie upload fast, in the background
     if [ "$HTTP" = 200 ]; then
       rev=$(jq -r '.config.rev // -1' <<<"$body")
       [ "$rev" != "$LAST_REV" ] && pull_and_sync
