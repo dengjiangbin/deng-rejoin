@@ -131,22 +131,51 @@ def raw_entries(path):
             out.append((zi, data))
     return out
 
-# Neuter AppCloner's "Floating app" feature. FloatingApp itself lives in AppCloner's encrypted secondary blob (not a plain
-# dex), but DefaultProvider — in a plain classesN.dex — loads it BY NAME via ClassLoader.loadClass("…floating.FloatingApp"),
-# inside a try/catch that just logs and continues. Renaming that class string (same length) makes the load throw
-# ClassNotFoundException → caught → logged → the clone boots WITHOUT floating. FloatingApp's relayout hook
-# (FloatingApp$2.invoke) does a bad cast on Android 12 ("Integer cannot be cast to WindowManager$LayoutParams") and kills the
-# clone ~100 ms after the splash; this stops it. Same-length in-place edit, so only the dex header checksum/signature change.
-_FLOAT_MARK = b"com.applisto.appcloner.classes.secondary.floating.FloatingApp"
-_FLOAT_REPL = b"com.applisto.appcloner.classes.secondary.floating.DengNoFloat"   # identical length; no such class exists
+# Neuter AppCloner's "Floating app" feature — the SAME result as unticking "Floating app" in AppCloner. FloatingApp's
+# relayout hook (FloatingApp$2.invoke) does a bad cast on Android 12 ("Integer cannot be cast to WindowManager$LayoutParams")
+# and kills the clone ~100 ms after the splash. In a plain classesN.dex, AppCloner's DefaultProvider gates the whole floating
+# block on a boolean read from CloneSettings("floatingApp"):
+#     const-string vR, "floatingApp" … booleanValue → vR ;  if-eqz vR, :cond_off   ; <floating block> ; :cond_off <rest>
+# We flip that gate from `if-eqz vR, :cond_off` (4 bytes: 38 RR off) to an unconditional `goto/16 :cond_off` (29 00 off) —
+# same length, same target — so the floating block is always skipped and the code continues exactly down the "floating off"
+# path (NOT via the catch handler, which skips later setup and regressed the splash's AppCompat theme). In-place edit;
+# only the dex header checksum/signature are recomputed.
+def _uleb(b, p):
+    r = s = 0
+    while True:
+        x = b[p]; p += 1; r |= (x & 0x7f) << s
+        if x < 0x80: return r, p
+        s += 7
+def _dex_string_index(data, target):
+    size = struct.unpack('<I', data[56:60])[0]
+    off  = struct.unpack('<I', data[60:64])[0]
+    tb = target.encode('utf-8')
+    for i in range(size):
+        so = struct.unpack('<I', data[off+i*4:off+i*4+4])[0]
+        _, p = _uleb(data, so)                 # skip the utf16 length prefix
+        end = data.index(b'\x00', p)
+        if data[p:end] == tb:
+            return i
+    return -1
 def defloat_dex(data):
     import hashlib, zlib as _zlib
-    if len(_FLOAT_MARK) != len(_FLOAT_REPL):
-        raise SystemExit("defloat marker length mismatch")
-    i = data.find(_FLOAT_MARK)
-    if i < 0:
-        return None   # this dex doesn't reference FloatingApp — nothing to do
-    b = bytearray(data); b[i:i+len(_FLOAT_MARK)] = _FLOAT_REPL
+    idx = _dex_string_index(data, "floatingApp")
+    if idx < 0:
+        return None                            # this dex doesn't carry the floating setting — nothing to do
+    # const-string vR, "floatingApp" = 1A RR <idx u16 le>; find it (any register), then the matching if-eqz vR gate
+    tail = struct.pack('<H', idx)
+    pos = -1
+    for cand in range(len(data) - 4):
+        if data[cand] == 0x1A and data[cand+2:cand+4] == tail:
+            pos = cand; reg = data[cand+1]; break
+    if pos < 0:
+        return None
+    gate = bytes([0x38, reg])                  # if-eqz vR
+    j = data.find(gate, pos, pos + 96)
+    if j < 0:
+        return None
+    b = bytearray(data)
+    b[j] = 0x29; b[j+1] = 0x00                  # -> goto/16 (same 16-bit offset follows, untouched)
     # dex header: signature[20] @12 = sha1(bytes[32:]); checksum u4 @8 = adler32(bytes[12:]) — order matters (sig first)
     b[12:32] = hashlib.sha1(bytes(b[32:])).digest()
     b[8:12] = struct.pack('<I', _zlib.adler32(bytes(b[12:])) & 0xffffffff)
