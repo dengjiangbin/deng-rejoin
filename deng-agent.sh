@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-29"
-AGENT_LABEL="v1.0.9"
+AGENT_VERSION="2026.12.25-30"
+AGENT_LABEL="v1.1.0"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1592,11 +1592,11 @@ cookie_restore_auto(){
     cid=$(jq -r ".cookies[$i].id" <<<"$RESP" 2>/dev/null); ck=$(jq -r ".cookies[$i].cookie" <<<"$RESP" 2>/dev/null); i=$((i+1))
     { [ -n "$ck" ] && [ "$ck" != null ]; } || { echo "${p##*.}: bank entry $cid has no cookie"; continue; }
     echo "— ${p##*.} <- account #$cid"
-    # empty clone + not yet carrying our provider → build the injected clone first, so the baked Door provider is present
-    # to install the cookie in-process on launch. One-time per clone (then door_injected is true and this is skipped).
-    # Post-hoc inject+re-sign trips Roblox's anti-tamper (the re-signed clone crash-loops), so auto-inject is OFF by default.
-    # INJECT=1 re-enables it for testing; the manual door_inject command still works regardless.
-    [ "$(cfg_num INJECT 0)" = 1 ] && { door_injected "$p" || { echo "${p##*.}: building injected clone (first time, a few min)…"; door_inject "$p" >/dev/null 2>&1; }; }
+    # empty clone + not yet carrying our Door → build the injected clone first, so the Door is present to install the
+    # cookie in-process on launch. One-time per clone (then door_injected is true and this is skipped). Proven on A12:
+    # the injected clone boots clean and signs in natively, so this is ON by default now — Start injects + signs in by
+    # itself (the Lynx goal). Set INJECT=0 to turn auto-inject off; the manual Test door command still works regardless.
+    [ "$(cfg_num INJECT 1)" = 1 ] && { door_injected "$p" || { echo "${p##*.}: building injected clone (first time, a few min)…"; door_inject "$p" >/dev/null 2>&1; }; }
     cookie_restore "$p" "$ck" && ok=$((ok+1))
   done
   # shortcut: distinct-within-this-run only; the lasting clone<->account map (so a clone keeps its account across
