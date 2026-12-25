@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-67"
-AGENT_LABEL="v1.4.7"
+AGENT_VERSION="2026.12.26-68"
+AGENT_LABEL="v1.4.8"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1840,7 +1840,37 @@ door_bake(){
 # #1b Auto cookie sign-in: find every signed-out clone on this phone and sign each into a DIFFERENT banked account
 # (one account per clone — two clones on one account trip Roblox error 276). This is the "search empty package, then
 # go in there" flow: clone_signed finds the empty ones, the account bank fills them. Reuses cookie_restore per clone.
-cookie_restore_auto(){
+# A dead account can be swapped for a fresh one from the bank at any time, not just on Start:
+#  - signout_heal: a clone came back signed out (e.g. after a rejoin when its cookie died) -> sign a new account in
+#  - cap_cookie_swap: a clone is stuck on a CAPTCHA and the member turned "swap on CAPTCHA" on -> sign it out and swap
+# Both reuse cookie_restore_auto (the tested Start flow) under one lock so they never run two sign-in sweeps at once.
+clone_signout(){ local p="$1"; allowed "$p" || return 0; root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; sleep 1
+  # wipe the native session so the clone reads as empty; a fresh account is then injected and signed in
+  root "rm -f '/data/data/$p/files/appData/LocalStorage/appStorage.json' '/data/data/$p/shared_prefs/WebViewCookieHandlerNativeStorage.xml' '/data/data/$p/shared_prefs/coreinit.xml'; rm -rf '/data/data/$p/app_webview/Default/Cookies' '/data/data/$p/app_webview/Default/Cookies-journal' 2>/dev/null; true" >/dev/null 2>&1
+  SIGNED_T[$p]=0; }
+bank_locked(){ local lf="$BASE/.autosignin.lk" h; h=$(cat "$lf" 2>/dev/null); [[ "$h" =~ ^[0-9]+$ ]] && kill -0 "$h" 2>/dev/null; }
+bank_signin_bg(){ local reason="$1"; bank_locked && return 0
+  ( echo $BASHPID > "$BASE/.autosignin.lk"; say "$reason"
+    cookie_restore_auto 2>&1 | while IFS= read -r l; do printf '[%s]   %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done
+    rm -f "$BASE/.autosignin.lk" ) >> "$BASE/agent.log" 2>&1 & }
+SIGNOUT_HEAL_AT=0
+signout_heal(){ local st="$1" now p state any=0
+  [ "$(mon_on)" = true ] || return 0; [ -f "$BASE/.wbusy" ] && return 0; start_busy && return 0; bank_locked && return 0
+  now=$(date +%s); [ $((now - SIGNOUT_HEAL_AT)) -ge 180 ] || return 0   # at most every 3 min
+  while IFS=$'\t' read -r p state; do [ -n "$p" ] || continue
+    [ "$state" = signout ] && [ ! -f "$OFFD/$p" ] && [ ! -f "$HOLDD/$p" ] && { any=1; break; }
+  done < <(jq -r '.list[]? | [.pkg, .state] | @tsv' <<<"$st" 2>/dev/null)
+  [ "$any" = 1 ] || return 0; SIGNOUT_HEAL_AT=$now
+  bank_signin_bg "a clone is signed out (its account dropped) — swapping a fresh account from the bank"; }
+cap_cookie_swap(){ local p="$1" m now; m="$BASE/.capswap/$p"; now=$(date +%s); mkdir -p "$BASE/.capswap"
+  [ -f "$m" ] && [ $((now - $(stat -c %Y "$m" 2>/dev/null || echo 0))) -lt 300 ] && return 0   # at most once / 5 min per clone
+  bank_locked && return 0; : > "$m"
+  ( echo $BASHPID > "$BASE/.autosignin.lk"
+    say "${p##*.}: CAPTCHA — signing this account out and swapping a fresh one from the bank"
+    off_clear "$p"; clone_signout "$p"; rm -f "$CAPD/$p" "$CAPD/$p.ev" "$CAPSEENP/$p" 2>/dev/null
+    cookie_restore_auto 2>&1 | while IFS= read -r l; do printf '[%s]   capswap: %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done
+    rm -f "$BASE/.autosignin.lk" ) >> "$BASE/agent.log" 2>&1 & }
+cookie_restore_auto(){ local BANK_OUT=0
   load_apps 2>/dev/null; exec_map 2>/dev/null
   [ ${#APPS[@]} -gt 0 ] || { echo 'no clones on this phone'; return 1; }
   local p empties=()
@@ -1852,7 +1882,7 @@ cookie_restore_auto(){
   bank_more(){ local i c m x=0; api POST /api/device/cookie-bank "{\"skip\":[${tried#,}]}"; [ "$HTTP" = 200 ] || return 1
     while IFS=$'\t' read -r i c m; do [[ "$i" =~ ^[0-9]+$ ]] || continue; ids+=("$i"); cks+=("$c"); nms+=("$m"); tried="$tried,$i"; x=1; done < <(jq -r '.cookies[] | [.id,.cookie,.name] | @tsv' <<<"$RESP" 2>/dev/null)
     [ "$x" = 1 ]; }
-  bank_more || { [ "$HTTP" = 200 ] && echo 'account bank is empty' || echo 'could not read the account bank'; return 1; }
+  bank_more || { if [ "$HTTP" = 200 ]; then echo 'account bank is empty'; api POST /api/device/no-cookie "{}" >/dev/null 2>&1; else echo 'could not read the account bank'; fi; return 1; }
   echo "${#empties[@]} empty clone(s)"
   # Don't put one account on two clones. Seed 'taken' with the usernames already signed into the OTHER clones on this
   # phone, and add each account we assign — so a clone never grabs an account another clone is using (the litesb+litesd
@@ -1887,11 +1917,12 @@ cookie_restore_auto(){
            [ "$miss" -lt 3 ] || { echo "${p##*.}: 3 live accounts did not go in — this clone has a problem, moving on"; break; };;
       esac
     done
-    [ "$got" = 1 ] || [ "$miss" -ge 3 ] || { [ "$HTTP" = 200 ] && echo "${p##*.}: no working account left in the bank" || { echo "auto sign-in stopped: could not read the account bank"; return 1; }; }
+    [ "$got" = 1 ] || [ "$miss" -ge 3 ] || { [ "$HTTP" = 200 ] && { echo "${p##*.}: no working account left in the bank"; BANK_OUT=1; } || { echo "auto sign-in stopped: could not read the account bank"; return 1; }; }
     for q in "${again[@]}"; do ids+=("${ids[$q]}"); cks+=("${cks[$q]}"); nms+=("${nms[$q]}"); done
   done
   # shortcut: distinct-within-this-run only; the lasting clone<->account map (so a clone keeps its account across
   # runs, like a non-root rival's account provider) belongs on the server and is wired once the method is proven.
+  [ "$BANK_OUT" = 1 ] && [ "$ok" -lt "${#empties[@]}" ] && api POST /api/device/no-cookie "{}" >/dev/null 2>&1
   echo "auto sign-in: signed in $ok of ${#empties[@]} empty clone(s)"
 }
 
@@ -1915,13 +1946,13 @@ float_on(){ local f; f=$(cfg_get FLOAT 2>/dev/null)
   # PC-style multi-window flips feature to 1, so this turns on by itself once that's in place. cfg FLOAT=1 forces it for tests.
   [ "$(android_sdk)" -ge 31 ] 2>/dev/null && has_freeform_feature; }
 FF_SUP=''
-ff_win(){ # should this clone open as an Android window?
-  { [ "$(cfg_num GRID_ON 0)" = 1 ] || [ "$(cfg_get FLOAT)" = 1 ]; } && [ ! -f "$FULLD/$1" ] && [ "$(android_sdk)" -ge 29 ] || return 1
+ff_win(){ # should this clone open as an Android window? (floating is always on now — the A12 fix works)
+  [ ! -f "$FULLD/$1" ] && [ "$(android_sdk)" -ge 29 ] || return 1
   if [ -z "$FF_SUP" ]; then
     if [ "$(root 'settings get global enable_freeform_support' 2>/dev/null | tr -d '\r')" = 1 ] || has_freeform_feature; then FF_SUP=1
-    elif [ "$(cfg_get FLOAT)" = 1 ]; then FF_SUP=0; root "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1" >/dev/null 2>&1
+    else FF_SUP=0; root "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1" >/dev/null 2>&1
       flog "windows switched on in Android: they work after this cloud phone is restarted once"
-    else FF_SUP=0; fi; fi
+    fi; fi
   [ "$FF_SUP" = 1 ] && ! root "grep -q 'left\" value=' '/data/data/$1/shared_prefs/$1_preferences.xml'" >/dev/null 2>&1; }
 FFM=''   # what the last app_open used: the server link has to be opened the same way, or it brings the game back full screen
 app_open(){ FFM=''; if ff_win "$1"; then FFM='--windowingMode 5'
@@ -2138,7 +2169,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     set_target) local t; t=$(remote_target "$(jq -c '{target:.}' <<<"$pl")"); apply_target "$t"; echo 'target saved';;
     set_settings) set_num "$pl" delay DELAY 0 3600; set_num "$pl" interval INTERVAL 1 3600; set_num "$pl" cols COLS 0 8
                   set_num "$pl" key_wait KEY_WAIT 1 180; set_num "$pl" hb HB 0 1; set_num "$pl" hb_stale HB_STALE 30 3600; set_num "$pl" mindp MINDP 40 400; set_num "$pl" autostart AUTOSTART 0 1; set_num "$pl" orient ORIENT 0 2; set_num "$pl" idle_rj IDLE_RJ 0 240
-                  set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1; set_num "$pl" inv INV 0 1; set_num "$pl" autops AUTOPS 0 1; set_num "$pl" autokey AUTOKEY 0 1; set_num "$pl" float FLOAT 0 1
+                  set_num "$pl" lite LITE 0 1; set_num "$pl" lite3d LITE3D 0 1; set_num "$pl" inv INV 0 1; set_num "$pl" autops AUTOPS 0 1; set_num "$pl" autokey AUTOKEY 0 1; set_num "$pl" capswap CAPSWAP 0 1; set_num "$pl" float FLOAT 0 1
                   # trade capture (the website sends it only to the owner's phones): put the marker in every clone now
                   if [ -n "$(jq -r '.tcap // empty' <<<"$pl")" ]; then set_num "$pl" tcap TCAP 0 1; ( hb_install ) >/dev/null 2>&1; fi
                   # Auto bypass Delta key switched off: let go of every clone the key check was holding back, right away
@@ -2781,6 +2812,7 @@ clone_maint(){ local st="$1" now p state seen f; [ "$(mon_on)" = true ] || retur
         if [ $((now-seen)) -ge "$CAP_MAX" ]; then
           off_mark "$p"; quiet_stop "$p" >/dev/null 2>&1; rm -f "$f" "$CAPD/$p" "$CAPD/$p.ev" 2>/dev/null
           say "${p##*.}: captcha not solved for $((CAP_MAX/60)) min — put on Standby. Solve it on the clone (or swap the account), then Start again."
+        elif [ "$(cfg_num CAPSWAP 0)" = 1 ] && [ $((now-seen)) -ge 45 ]; then cap_cookie_swap "$p"   # member opted in: sign out + swap a fresh account from the bank
         elif [ $((now-seen)) -ge 60 ]; then maint_reconnect "$p"   # past the first minute: clear any 529/HTTP dialog sitting behind a solved captcha
         fi ;;
       dc)      rm -f "$CAPSEENP/$p" 2>/dev/null; maint_reconnect "$p"; ps_fallback "$p" "$now" ;;   # disconnected / join-error → tap Coba Lagi, and self-heal a dead private-server link
@@ -3453,7 +3485,7 @@ loop(){
     st=$(probe_status)
     api POST /api/device/heartbeat "$(jq -nc --argjson s "$st" --argjson d "$(door_json)" '{status:$s,door:$d}')"; body=$RESP
     door_tick "$body"
-    clone_maint "$st"   # captcha unsolved too long → Standby+inform; 529 / join-error dialog → tap Coba Lagi (only while the monitor is on)
+    clone_maint "$st"; signout_heal "$st"   # captcha unsolved too long → Standby+inform; 529 / join-error dialog → tap Coba Lagi (only while the monitor is on)
     if [ "$HTTP" = 401 ]; then
       say 'Phone session ended (password changed?). Re-joining with the start deng login...'
       DEVICE_TOKEN=''; save_conf; ensure_linked; continue
