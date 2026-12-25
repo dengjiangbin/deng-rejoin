@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-25"
-AGENT_LABEL="v1.0.5"
+AGENT_VERSION="2026.12.25-26"
+AGENT_LABEL="v1.0.6"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1458,8 +1458,10 @@ door_test(){
   local pid; pid=$(root "pidof '$pkg'" 2>/dev/null | awk '{print $1}')
   {
     printf '[%s] TEST %s: running=%s signed=%s\n' "$(date '+%m-%d %H:%M:%S')" "${pkg##*.}" "$([ -n "$pid" ] && echo yes || echo no)" "$(clone_signed "$pkg")"
-    echo "  --- crash buffer ---"
-    root "logcat -b crash -d 2>/dev/null" 2>/dev/null | grep -iE "fatal|hyperion|byfron|signature|tamper|integrit|sigabrt|libc|appcompat|theme|${pkg##*.}" | tail -30
+    echo "  --- crash buffer (FULL — only crashes land here, so the whole stack incl. the cause line is shown) ---"
+    root "logcat -b crash -d 2>/dev/null" 2>/dev/null | tail -80
+    echo "  --- boot progress (reaching FlagCache/chromium = booted past the splash; door = our provider ran) ---"
+    root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "ActivitySplash|AppCompat|RobloxApplication|FlagCache|ProfileInstaller|chromium|dengdoor|com\.deng\.door|Unable to get provider" | tail -25
     echo "  --- anti-cheat / sign-in lines ---"
     root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "hyperion|byfron|signature|certificate|tamper|integrit|roblosecurity|authenticated|install_fail|${pkg}" | tail -30
     echo "  --- end TEST ${pkg##*.} ---"
