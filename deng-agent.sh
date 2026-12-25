@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-43"
-AGENT_LABEL="v1.2.3"
+AGENT_VERSION="2026.12.25-44"
+AGENT_LABEL="v1.2.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1697,10 +1697,18 @@ android_sdk(){ [ -n "$ANDROID_SDK" ] && { printf '%s' "$ANDROID_SDK"; return; }
 # Floating is AUTOMATIC, not a member toggle: on by itself on Android 12+ (SDK 31+), where the clone framework's own window
 # bounds misbehave and the OS freeform window is the fix. Older Android keeps the grid. cfg FLOAT is only a hidden override —
 # set it to 0 to force floating off, 1 to force it on — otherwise the Android version decides.
+FREEFORM_FEAT=""
+has_freeform_feature(){ # true only if the ROM actually ships the freeform window-management feature. Samsung's base A12
+  # reports support=1 but feature=0 (no com.samsung/AOSP freeform renderer), so windows get bounds but are NEVER drawn.
+  [ -n "$FREEFORM_FEAT" ] && { [ "$FREEFORM_FEAT" = 1 ]; return; }
+  if root "pm list features 2>/dev/null" 2>/dev/null | grep -q 'freeform_window_management'; then FREEFORM_FEAT=1; else FREEFORM_FEAT=0; fi
+  [ "$FREEFORM_FEAT" = 1 ]; }
 float_on(){ local f; f=$(cfg_get FLOAT 2>/dev/null)
   [ "$f" = 0 ] && return 1
   [ "$f" = 1 ] && return 0
-  [ "$(android_sdk)" -ge 31 ] 2>/dev/null; }
+  # auto ON only where it can actually render: Android 12+ AND the ROM ships the freeform feature. A ROM/launcher that adds
+  # PC-style multi-window flips feature to 1, so this turns on by itself once that's in place. cfg FLOAT=1 forces it for tests.
+  [ "$(android_sdk)" -ge 31 ] 2>/dev/null && has_freeform_feature; }
 # "L T R B" from the clone's own window prefs (code616 --grid-slot computes & writes it), each parsed by name so order can't
 # swap them; empty if any is missing.
 grid_xywh(){ local p="$1" f="/data/data/$1/shared_prefs/${1}_preferences.xml" L T R B
