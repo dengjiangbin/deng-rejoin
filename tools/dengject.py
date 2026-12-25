@@ -131,6 +131,27 @@ def raw_entries(path):
             out.append((zi, data))
     return out
 
+# Neuter AppCloner's "Floating app" feature. FloatingApp itself lives in AppCloner's encrypted secondary blob (not a plain
+# dex), but DefaultProvider — in a plain classesN.dex — loads it BY NAME via ClassLoader.loadClass("…floating.FloatingApp"),
+# inside a try/catch that just logs and continues. Renaming that class string (same length) makes the load throw
+# ClassNotFoundException → caught → logged → the clone boots WITHOUT floating. FloatingApp's relayout hook
+# (FloatingApp$2.invoke) does a bad cast on Android 12 ("Integer cannot be cast to WindowManager$LayoutParams") and kills the
+# clone ~100 ms after the splash; this stops it. Same-length in-place edit, so only the dex header checksum/signature change.
+_FLOAT_MARK = b"com.applisto.appcloner.classes.secondary.floating.FloatingApp"
+_FLOAT_REPL = b"com.applisto.appcloner.classes.secondary.floating.DengNoFloat"   # identical length; no such class exists
+def defloat_dex(data):
+    import hashlib, zlib as _zlib
+    if len(_FLOAT_MARK) != len(_FLOAT_REPL):
+        raise SystemExit("defloat marker length mismatch")
+    i = data.find(_FLOAT_MARK)
+    if i < 0:
+        return None   # this dex doesn't reference FloatingApp — nothing to do
+    b = bytearray(data); b[i:i+len(_FLOAT_MARK)] = _FLOAT_REPL
+    # dex header: signature[20] @12 = sha1(bytes[32:]); checksum u4 @8 = adler32(bytes[12:]) — order matters (sig first)
+    b[12:32] = hashlib.sha1(bytes(b[32:])).digest()
+    b[8:12] = struct.pack('<I', _zlib.adler32(bytes(b[12:])) & 0xffffffff)
+    return bytes(b)
+
 def build(in_apk, out_apk, dex_path, pkg):
     patched = None
     with zipfile.ZipFile(in_apk) as zf:
@@ -176,7 +197,8 @@ def build(in_apk, out_apk, dex_path, pkg):
             maxn = max(maxn, int(nm[7:-4]))
     dex_name = "classes%d.dex" % (maxn + 1)
 
-    done_manifest = False
+    done_manifest = False; defloated = False
+    srczip = zipfile.ZipFile(in_apk)
     for zi, data in entries:
         n = zi.filename
         base = n.split("/")[-1]
@@ -186,6 +208,12 @@ def build(in_apk, out_apk, dex_path, pkg):
             raise SystemExit("source already has " + dex_name + " (dex count changed?) — rerun")
         if n == "AndroidManifest.xml":
             add("AndroidManifest.xml", patched, prefer_store=False); done_manifest = True; continue
+        # the dex that loads AppCloner's FloatingApp gets the floating neuter (one dex in the clone); needs the decompressed
+        # bytes, so read it through zipfile and re-add recompressed. Every other dex is copied verbatim.
+        if (n == "classes.dex" or (n.startswith("classes") and n.endswith(".dex") and n[7:-4].isdigit())):
+            fixed = defloat_dex(srczip.read(n))
+            if fixed is not None:
+                add(n, fixed, prefer_store=False); defloated = True; continue
         # copy verbatim (preserve original compression + bytes)
         write_entry(n, data, zi.compress_type, zi.CRC, zi.file_size)
     if not done_manifest:
@@ -202,7 +230,7 @@ def build(in_apk, out_apk, dex_path, pkg):
     eocd = struct.pack("<IHHHHIIH", 0x06054b50, 0, 0, len(central), len(central), cd_size, cd_off, 0)
     out.write(eocd)
     open(out_apk, "wb").write(out.getvalue())
-    print("INJECTED %d entries -> %s (%d bytes)" % (len(central), out_apk, out.tell()))
+    print("INJECTED %d entries -> %s (%d bytes)%s" % (len(central), out_apk, out.tell(), " [floating neutered]" if defloated else " [no floating feature found]"))
     return 0
 
 if __name__ == "__main__":
