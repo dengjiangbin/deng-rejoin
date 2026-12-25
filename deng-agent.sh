@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-61"
-AGENT_LABEL="v1.4.1"
+AGENT_VERSION="2026.12.26-62"
+AGENT_LABEL="v1.4.2"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -282,8 +282,59 @@ agent_watchdog(){ local me=$$ self="$0"
         say "Agent froze ($(( (n - a) / 60 )) min without a round); starting it again"
         local c; for c in $(pgrep -P "$me" 2>/dev/null); do [ "$c" = "$BASHPID" ] || kill -9 "$c" 2>/dev/null; done; kill -9 "$me" 2>/dev/null; sleep 2; rm -f "$PIDFILE" "$BASE/cmd.fifo"
         date +%s > "$BASE/.loop_at"; nohup bash "$self" < /dev/null >> "$BASE/agent.log" 2>&1 & exit 0
-      fi; done ) &
+      fi; done ) & WDOG=$!
 }
+WDOG=''
+
+# ---------- staying alive on Android 12+ ----------
+# Android 12 kills "phantom" processes: background programs started by apps, when all apps together have more than 32.
+# Termux's shell, the menu and this agent died that way in the middle of a Start. Two things prevent it: the limit is
+# lifted, and the agent and the monitor are moved out of Termux's process group, which is where Android looks for them.
+# Repeated now and then: Google's settings sync can put the limit back.
+stay_alive(){ local pids="$$ $(cat "${C616_CFG%/*}/monitor.lock/pid" 2>/dev/null | tr -cd '0-9')"
+  root "for d in /sys/fs/cgroup /acct; do [ -f \$d/cgroup.procs ] && for p in $pids; do echo \$p > \$d/cgroup.procs; done; done
+    [ \"\$(getprop ro.build.version.sdk)\" -ge 31 ] && { device_config put activity_manager max_phantom_processes 2147483647; settings put global settings_enable_monitor_phantom_procs false; }; true" >/dev/null 2>&1; }
+# The guard: a small root loop outside Termux. The menu's own keep-alive lives inside Termux and dies with it. When the
+# agent is gone without having been closed (its pid file is still there) for 90 s, the guard starts it again in the
+# background, so no window is covered; only if that is impossible on this phone it reopens Termux, which opens DENG.
+guard_up(){ local G="$BASE/.guard.sh" V="$BASE/.guard-run.sh" v
+  { echo "#!${PREFIX:-/data/data/com.termux/files/usr}/bin/bash"
+    for v in HOME PREFIX PATH TMPDIR LANG LD_PRELOAD; do [ -n "${!v:-}" ] && printf 'export %s=%q\n' "$v" "${!v}"; done
+    printf 'cd "$HOME" || exit 1\n[ "${1:-}" = test ] && { su -c id 2>/dev/null </dev/null | grep -q uid=0 && curl -sS -m 15 -o /dev/null %q 2>/dev/null && echo ok; exit; }\n' "$SERVER/api/health"
+    printf 'nohup bash %q >> %q 2>&1 < /dev/null &\n' "$SELF" "$BASE/agent.log"; } > "$V"
+  cat > "$G" <<'EOS'
+#!/system/bin/sh
+# DENG guard (root): U = Termux user, B = agent folder, P = Termux prefix
+U=$1; B=$2; P=$3
+for d in /sys/fs/cgroup /acct; do [ -f $d/cgroup.procs ] && echo $$ > $d/cgroup.procs; done 2>/dev/null
+echo -1000 > /proc/$$/oom_score_adj 2>/dev/null
+echo $$ > "$B/.guard.pid"
+up() { p=$(cat "$B/agent.pid" 2>/dev/null); [ -n "$p" ] && grep -q deng-agent "/proc/$p/cmdline" 2>/dev/null; }
+note() { echo "[$(date '+%m-%d %H:%M:%S')] guard: $1" >> "$B/agent.log"; }
+n=0
+while sleep "${T:-30}"; do
+  [ "$(cat "$B/.guard.pid" 2>/dev/null)" = $$ ] || exit 0      # a newer guard took over, or DENG was removed
+  [ -s "$B/agent.pid" ] || { n=0; continue; }                   # closed on purpose: stays closed
+  up && { n=0; continue; }
+  n=$((n+1)); [ $n -ge 3 ] || continue
+  n=0; now=$(date +%s); c=0
+  for t in $(cat "$B/.guard.n" 2>/dev/null); do [ $((now-t)) -lt 3600 ] && c=$((c+1)); done
+  [ $c -lt 5 ] || continue                                      # 5 restarts in an hour: something else is wrong
+  [ $c -gt 0 ] || : > "$B/.guard.n"; echo $now >> "$B/.guard.n"
+  how=''
+  for s in "su $U -c" "su $U sh -c"; do
+    [ "$($s 'id -u' </dev/null 2>/dev/null)" = "$U" ] || continue
+    [ "$($s "$P/bin/bash $B/.guard-run.sh test" </dev/null 2>/dev/null)" = ok ] || continue
+    how=$s; break; done
+  if [ -n "$how" ]; then note 'Termux was closed by Android; the agent is started again'
+    $how "$P/bin/bash $B/.guard-run.sh" </dev/null >/dev/null 2>&1 &
+    sleep "${W:-40}"; up && continue; fi
+  [ -f "$P/etc/profile.d/deng-auto.sh" ] && [ ! -f "$B/../.deng/noauto" ] || continue
+  note 'Termux was closed by Android; Termux is opened again'
+  am force-stop com.termux; sleep 2; am start -n com.termux/com.termux.app.TermuxActivity >/dev/null 2>&1; sleep "${W:-40}"
+done
+EOS
+  root "S=''; command -v setsid >/dev/null 2>&1 && S=setsid; \$S nohup /system/bin/sh '$G' '$(id -u)' '$BASE' '${PREFIX:-/data/data/com.termux/files/usr}' </dev/null >/dev/null 2>&1 &" >/dev/null 2>&1; }
 
 # ---------- status ----------
 # Reports phone totals AND a per-clone list so the site can control each clone.
@@ -1769,6 +1820,17 @@ app_open(){ local c; FFM=''; if ff_win "$1"; then FFM='--windowingMode 5'
       return 0; fi; fi
   root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1'; }
 
+# An Android window lies behind whatever is opened full screen: opening Termux (or going Home) hid every clone, and Roblox
+# leaves the game about 40 s after it is hidden. Lift the clones back on top, at most once in 5 minutes so Termux stays usable.
+FFC_AT=0
+ff_cover(){ local now p; now=$(date +%s); [ $((now - FFC_AT)) -ge 300 ] && [ "$(android_sdk)" -ge 29 ] || return 0
+  local up; up=$(awk '$3==1{print $1}' "$BASE/.health" 2>/dev/null); [ -n "$up" ] || return 0
+  start_busy && return 0; [ "$(kw_get phase)" = ok ] || [ -z "$(kw_get phase)" ] || return 0
+  root "dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity'" 2>/dev/null | grep -qiE ' com\.termux/|launcher' || return 0
+  for p in $up; do [ -f "$OFFD/$p" ] && continue; ff_win "$p" || continue; FFC_AT=$now
+    root "c=\$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER '$p' | tail -1); am start --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$c\"" >/dev/null 2>&1; done
+  [ "$FFC_AT" = "$now" ] && flog "clones were covered by Termux or Home: lifted back on top"; return 0; }
+
 run_command(){ # action payload_json  -> echoes result, returns 0/1
   local action="$1" pl="$2" p ok=1 url pkg out n od
   case "$action" in
@@ -2827,6 +2889,11 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
   p=$(cat "$L/monitor.lock/pid" 2>/dev/null)
   [ -n "$p" ] && echo "pid $p     : alive=$(kill -0 "$p" 2>/dev/null && echo yes || echo no) cmd=$({ tr '\0' ' ' < "/proc/$p/cmdline"; } 2>/dev/null)"
   for f in off rj busy opened; do echo "$f/ marks : $(ls "$L/$f" 2>/dev/null | tr '\n' ' ')"; done
+  echo; echo "===== STAYING ALIVE ====="
+  echo "process limit: $(root 'device_config get activity_manager max_phantom_processes' 2>/dev/null)   monitor flag: $(root 'settings get global settings_enable_monitor_phantom_procs' 2>/dev/null)"
+  echo "agent group  : $(tr '\n' ' ' < /proc/$$/cgroup 2>/dev/null | cut -c1-300)"
+  local gp; gp=$(cat "$BASE/.guard.pid" 2>/dev/null); echo "guard        : pid ${gp:-none} $(root "tr '\\0' ' ' < /proc/${gp:-0}/cmdline" 2>/dev/null | cut -c1-80)"
+  root "logcat -d -b main,system,events 2>/dev/null | grep -iE 'phantom|(Killing|am_kill|died).*com.termux' | tail -12" 2>/dev/null | cut -c1-220
   echo; echo "===== CLONES ====="
   for p in "${APPS[@]}"; do echo "$p  pid=$(root "pidof '$p'" 2>/dev/null | head -1)  off=$([ -f "$OFFD/$p" ] && echo yes || echo no)  link=$(pkg_target "$p" | cut -c1-60)"; done
   echo "status: $(probe_status 2>/dev/null | jq -c 'del(.sys)' 2>/dev/null | cut -c1-4000)"
@@ -3135,7 +3202,7 @@ self_update(){
   if head -1 "$tmp" | grep -q '^#!/data/data/com.termux' && bash -n "$tmp" 2>/dev/null && ! cmp -s "$tmp" "$SELF" && sig_ok "$tmp" deng-agent.sh; then
     chmod 700 "$tmp" && mv -f "$tmp" "$SELF" || return 1
     say "Updating agent…"
-    kill "$WORKER" 2>/dev/null; exec 3>&-; rm -f "$BASE/cmd.fifo"; trap - EXIT
+    kill "$WORKER" ${WDOG:+"$WDOG"} 2>/dev/null; exec 3>&-; rm -f "$BASE/cmd.fifo"; trap - EXIT   # WDOG: one was left behind by every update
     exec bash "$SELF"
   fi
   rm -f "$tmp"; return 1
@@ -3278,7 +3345,8 @@ loop(){
     shot_tick                                          # screen picture for the phone card (background, every 5 min / on Refresh)
     if [ $((tick % 60)) = 1 ]; then remove_reporter; fi
     if [ $((tick % 6)) = 5 ]; then mem_boost; fi       # Memory Mode Extreme: zram once per boot + trim every 5 min
-    if [ $((tick % 30)) = 3 ]; then termux_guard; fi   # Termux is never the one Android closes   # old DENG files, now and then
+    if [ $((tick % 4)) = 2 ]; then ff_cover; fi        # ~20 s
+    if [ $((tick % 30)) = 3 ]; then termux_guard; stay_alive; fi   # Termux is never the one Android closes   # old DENG files, now and then
     if [ $((tick % 2)) = 0 ]; then key_heal; kw_tick; elif [ "$(kw_get phase)" != ok ]; then kw_tick; fi   # ~10s, ~5s while a key check runs: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
@@ -3336,7 +3404,9 @@ main(){
   local nr=0; until need_root; do nr=$((nr+1)); why 'Root belum aktif'
     [ $((nr % 10)) = 1 ] && [ -s "$LAUNCH_AUTH" ] && curl -sS -m 10 -o /dev/null -X POST -H "Authorization: Bearer $(cat "$LAUNCH_AUTH")" -H 'Content-Type: application/json' --data-binary '{"why":"root"}' "$SERVER/api/device/waiting" 2>/dev/null
     [ $nr = 1 ] || sleep 30; done
+  stay_alive
   need timeout coreutils; need md5sum coreutils; need mkfifo coreutils
+  guard_up
   ensure_linked; rm -f "$BASE/.why"
   loop
 }
