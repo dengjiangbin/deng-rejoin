@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-62"
-AGENT_LABEL="v1.4.2"
+AGENT_VERSION="2026.12.26-63"
+AGENT_LABEL="v1.4.3"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1812,12 +1812,10 @@ ff_win(){ # should this clone open as an Android window?
     else FF_SUP=0; fi; fi
   [ "$FF_SUP" = 1 ] && ! root "grep -q 'left\" value=' '/data/data/$1/shared_prefs/$1_preferences.xml'" >/dev/null 2>&1; }
 FFM=''   # what the last app_open used: the server link has to be opened the same way, or it brings the game back full screen
-app_open(){ local c; FFM=''; if ff_win "$1"; then FFM='--windowingMode 5'
-    c=$(root "cmd package resolve-activity --brief -c android.intent.category.LAUNCHER '$1'" 2>/dev/null | tail -1 | tr -d '\r')
-    if [[ "$c" == */* ]]; then root "am start $FFM -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n '$c'" >/dev/null 2>&1
-      # the tool checks the window again for a while (the link and the join can undo it) and notes it in ff.log
-      ( sleep 8; [ -f "$TOOL" ] && timeout 150 bash "$TOOL" --ff-keep "$1" </dev/null ) >/dev/null 2>&1 &
-      return 0; fi; fi
+app_open(){ FFM=''; if ff_win "$1"; then FFM='--windowingMode 5'
+    # Opened full screen on purpose. Android 12.0 never shows a clone that is created as a window (it says "visible", the
+    # screen stays empty). Once shown, the server link and the tool turn it into its window, which stays shown.
+    ( sleep 8; [ -f "$TOOL" ] && timeout 170 bash "$TOOL" --ff-keep "$1" </dev/null ) >/dev/null 2>&1 & fi
   root "monkey -p '$1' -c android.intent.category.LAUNCHER 1" 2>&1 | grep -q 'Events injected: 1'; }
 
 # An Android window lies behind whatever is opened full screen: opening Termux (or going Home) hid every clone, and Roblox
