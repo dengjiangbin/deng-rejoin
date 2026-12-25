@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-23"
-AGENT_LABEL="v1.0.3"
+AGENT_VERSION="2026.12.25-24"
+AGENT_LABEL="v1.0.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1366,13 +1366,11 @@ _arg_or_file(){ case "$1" in @*) cat "${1#@}" 2>/dev/null;; *) printf '%s' "$1";
 DOOR_RAW="https://raw.githubusercontent.com/dengjiangbin/deng-tool-rejoin/main"
 dlog(){ printf '[%s]   door: %s\n' "$(date '+%m-%d %H:%M:%S')" "$1" >> "$BASE/agent.log" 2>/dev/null; }
 door_injected(){ root "dumpsys package '$1' 2>/dev/null" 2>/dev/null | grep -q "$1\.dengdoor"; }
-door_tools(){   # make sure python+pyaxml (manifest patch) and keytool+apksigner (sign) are present on this phone
+door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); still need keytool+apksigner to sign
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
-  python3 -c 'import lxml' 2>/dev/null || { pkg install -y python-lxml >/dev/null 2>&1 || pip install --quiet lxml >/dev/null 2>&1; }
-  python3 -c 'import pyaxml' 2>/dev/null || pip install --quiet pyaxml >/dev/null 2>&1
   command -v keytool >/dev/null 2>&1 || pkg install -y openjdk-17 >/dev/null 2>&1
   command -v apksigner >/dev/null 2>&1 || pkg install -y apksigner >/dev/null 2>&1
-  python3 -c 'import pyaxml,lxml' 2>/dev/null && command -v apksigner >/dev/null 2>&1 && command -v keytool >/dev/null 2>&1
+  command -v python3 >/dev/null 2>&1 && command -v apksigner >/dev/null 2>&1 && command -v keytool >/dev/null 2>&1
 }
 # The re-signed injected clone is a fresh app identity, so it starts with no permissions. pm install -g grants runtime
 # permissions, but All Files Access (MANAGE_EXTERNAL_STORAGE) is a special app-op that -g does NOT cover — and the
@@ -1422,10 +1420,14 @@ door_test(){
   local list=(); if [ ${#PICKED[@]} -gt 0 ]; then list=("${PICKED[@]}"); else list=("${APPS[@]}"); fi
   local pkg='' p; for p in "${list[@]}"; do is_clone "$p" && { pkg="$p"; break; }; done
   [ -n "$pkg" ] || { echo 'no clone to test'; return 1; }
-  dlog "TEST ${pkg##*.}: inject + capture why Byfron doesn't trust the re-signed clone…"
+  dlog "TEST ${pkg##*.}: inject + launch + capture (monitor held off this clone so a crash can't loop)…"
   door_injected "$pkg" || door_inject "$pkg" >/dev/null 2>&1
   door_injected "$pkg" || { dlog "TEST ${pkg##*.}: inject itself failed (see lines above)"; echo 'inject failed'; return 1; }
   door_grant "$pkg"
+  # The monitor must NOT rejoin this clone during the test: a crash-looping test clone relaunched over and over thrashed
+  # the phone until Android SIGKILLed Termux ("[Process completed (signal 9)]"). off_mark keeps the monitor's hands off;
+  # busy_mark says this clone is ours. We launch it ONCE by hand and force-stop it after the capture.
+  off_mark "$pkg"; busy_mark "$pkg"
   root "logcat -b crash -c 2>/dev/null; logcat -c 2>/dev/null; true" >/dev/null 2>&1
   root "am force-stop '$pkg' 2>/dev/null; monkey -p '$pkg' -c android.intent.category.LAUNCHER 1 2>/dev/null; true" >/dev/null 2>&1
   sleep 45
@@ -1433,20 +1435,20 @@ door_test(){
   {
     printf '[%s] TEST %s: running=%s signed=%s\n' "$(date '+%m-%d %H:%M:%S')" "${pkg##*.}" "$([ -n "$pid" ] && echo yes || echo no)" "$(clone_signed "$pkg")"
     echo "  --- crash buffer ---"
-    root "logcat -b crash -d 2>/dev/null" 2>/dev/null | grep -iE "fatal|hyperion|byfron|signature|tamper|integrit|sigabrt|libc|${pkg##*.}" | tail -30
+    root "logcat -b crash -d 2>/dev/null" 2>/dev/null | grep -iE "fatal|hyperion|byfron|signature|tamper|integrit|sigabrt|libc|appcompat|theme|${pkg##*.}" | tail -30
     echo "  --- anti-cheat / sign-in lines ---"
     root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "hyperion|byfron|signature|certificate|tamper|integrit|roblosecurity|authenticated|install_fail|${pkg}" | tail -30
     echo "  --- end TEST ${pkg##*.} ---"
   } >> "$BASE/agent.log" 2>&1
-  echo "test done on ${pkg##*.} (running=$([ -n "$pid" ] && echo yes || echo no), signed=$(clone_signed "$pkg")) — full capture in Control Panel → Log / diagnostic"
+  # stop the test clone and leave it 'off' so nothing relaunches it (the website ▶ brings it back when the user wants)
+  root "am force-stop '$pkg' 2>/dev/null; true" >/dev/null 2>&1
+  echo "test done on ${pkg##*.} (launched=$([ -n "$pid" ] && echo yes || echo no), signed=$(clone_signed "$pkg")) — clone stopped & left off; full capture in Control Panel → Log / diagnostic"
 }
 
-# Just the tools baking needs (no signing — AppCloner signs the clone): python + pyaxml + lxml.
+# Just the tools baking needs (no signing — AppCloner signs the clone). Manifest patch is pure-python stdlib now: python only.
 door_tools_lite(){
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
-  python3 -c 'import lxml' 2>/dev/null || { pkg install -y python-lxml >/dev/null 2>&1 || pip install --quiet lxml >/dev/null 2>&1; }
-  python3 -c 'import pyaxml' 2>/dev/null || pip install --quiet pyaxml >/dev/null 2>&1
-  python3 -c 'import pyaxml,lxml' 2>/dev/null; }
+  command -v python3 >/dev/null 2>&1; }
 
 # Bake the Door provider into the packages the user selected that don't have it yet, and drop each result in Download.
 # The agent does the injection on-device for however many are non-baked; the AppCloner step (clone from the baked apk)
@@ -1462,7 +1464,7 @@ door_bake(){
   local p dest need=0
   for p in "${list[@]}"; do door_injected "$p" && continue; dest="/storage/emulated/0/Download/${p##*.}-door.apk"; root "[ -e '$dest' ]" 2>/dev/null && continue; need=1; break; done
   [ "$need" = 1 ] || { echo 'all selected packages already baked or prepared'; return 0; }
-  door_tools_lite || { echo 'tool setup failed (need python + pyaxml + lxml)'; return 1; }
+  door_tools_lite || { echo 'tool setup failed (need python)'; return 1; }
   local D="$BASE/door" uid; uid=$(id -u); mkdir -p "$D"
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { echo 'fetch dengject.py failed'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { echo 'fetch door dex failed'; return 1; }

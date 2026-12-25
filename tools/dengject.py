@@ -2,8 +2,9 @@
 # DENG on-phone clone injector.
 # Turns an installed Roblox clone APK into a provider-injected clone WITHOUT recompiling resources
 # (appcloner clones carry a custom "ac" resource type that aapt2 cannot rebuild). It only:
-#   1) patches the binary AndroidManifest to add our Door provider (authority = <pkg>.dengdoor), keeping every
-#      original resource id byte-for-byte via pyaxml (no aapt),
+#   1) patches the binary AndroidManifest to add our Door provider (authority = <pkg>.dengdoor) by SURGICALLY
+#      appending to the string pool + splicing in a <provider> tag chunk — the resource map and every other
+#      byte stay IDENTICAL (no pyaxml/aapt round-trip, which shredded the resource map and broke android:theme),
 #   2) adds our generic classes6.dex (the Door provider),
 #   3) repacks by COPYING every other entry's raw bytes unchanged (resources.arsc stays stored),
 #   4) 4-byte aligns stored entries (what zipalign does; needed for resources.arsc on Android 30+).
@@ -12,28 +13,105 @@
 # Usage: dengject.py <in.apk> <out.apk> <classes6.dex> <package_name>
 import sys, zipfile, struct, io
 
+def _enc_len_utf8(n):
+    # aapt UTF-8 length varint: >0x7f -> 2 bytes with high bit on the first
+    if n > 0x7f:
+        return bytes([((n >> 8) | 0x80) & 0xff, n & 0xff])
+    return bytes([n & 0x7f])
+
 def patch_manifest(raw, pkg):
-    try:
-        from loguru import logger; logger.remove()   # silence pyaxml's logger when present; optional (not on-phone)
-    except Exception:
-        pass
-    import lxml.etree as LET
-    from pyaxml import AXML
-    ANDROID = "http://schemas.android.com/apk/res/android"
-    axml, _ = AXML.from_axml(raw)
-    et = axml.to_xml()
-    app = et.find("application")
-    if app is None:
-        raise SystemExit("no <application> in manifest")
-    # don't double-inject
-    for p in et.findall(".//provider"):
-        if p.get("{%s}name" % ANDROID) == "com.deng.door.Door":
-            return None  # already injected
-    prov = LET.SubElement(app, "provider")
-    prov.set("{%s}name" % ANDROID, "com.deng.door.Door")
-    prov.set("{%s}authorities" % ANDROID, pkg + ".dengdoor")
-    a2 = AXML(); a2.from_xml(et)
-    return a2.pack()
+    # Surgical binary-AXML edit. We ONLY: append 2 value strings to the string pool, and splice a
+    # <provider> START_TAG+END_TAG right before </application>. Everything else (resource map, every
+    # existing tag/attribute, resources.arsc references) is byte-for-byte untouched. This avoids the
+    # pyaxml to_xml()/from_xml() round-trip, which rebuilt the string pool + resource map wrong (the map
+    # grew 66 -> 334 entries, first entries 0x0), so android:theme no longer resolved on-device and every
+    # AppCompat activity crashed with "You need to use a Theme.AppCompat theme (or descendant)".
+    ANDROID_URI = "http://schemas.android.com/apk/res/android"
+    if struct.unpack('<H', raw[0:2])[0] != 0x0003:
+        raise SystemExit("not a binary AXML")
+    sp_off = 8
+    t, hs, sp_size = struct.unpack('<HHI', raw[sp_off:sp_off+8])
+    if t != 0x0001:
+        raise SystemExit("expected string pool first")
+    scount, sstyle, flags, strStart, styStart = struct.unpack('<IIIII', raw[sp_off+8:sp_off+28])
+    if sstyle != 0:
+        raise SystemExit("manifest has styles — unsupported")
+    if not (flags & 0x100):
+        raise SystemExit("string pool is UTF-16 — unsupported")
+    offs = list(struct.unpack('<%dI' % scount, raw[sp_off+28:sp_off+28+4*scount]))
+    data_region = raw[sp_off+strStart:sp_off+sp_size]
+
+    def read_str(i):
+        p = offs[i]
+        n16 = data_region[p]; q = p + 1
+        if n16 & 0x80: n16 = ((n16 & 0x7f) << 8) | data_region[q]; q += 1
+        n8 = data_region[q]; q += 1
+        if n8 & 0x80: n8 = ((n8 & 0x7f) << 8) | data_region[q]; q += 1
+        return data_region[q:q+n8].decode('utf-8', 'replace')
+
+    strings = [read_str(i) for i in range(scount)]
+    def find(s):
+        try: return strings.index(s)
+        except ValueError: return -1
+    i_provider, i_name, i_auth, i_android = find("provider"), find("name"), find("authorities"), find(ANDROID_URI)
+    for nm, iv in [("provider", i_provider), ("name", i_name), ("authorities", i_auth), ("android-uri", i_android)]:
+        if iv < 0:
+            raise SystemExit("required string not in pool: " + nm)
+
+    val1 = "com.deng.door.Door"; val2 = pkg + ".dengdoor"
+    if val1 in strings:
+        return None  # already injected
+
+    # --- rebuild string pool with the 2 value strings appended ---
+    new_entries = b""; new_offsets = []; cur = len(data_region)
+    for s in (val1, val2):
+        new_offsets.append(cur)
+        ent = _enc_len_utf8(len(s)) + _enc_len_utf8(len(s.encode('utf-8'))) + s.encode('utf-8') + b"\x00"
+        new_entries += ent; cur += len(ent)
+    i_val1, i_val2 = scount, scount + 1
+    new_scount = scount + 2
+    new_strStart = 28 + 4 * new_scount
+    body = struct.pack('<IIIII', new_scount, 0, flags, new_strStart, 0)
+    body += struct.pack('<%dI' % new_scount, *(offs + new_offsets))
+    body += data_region + new_entries
+    body += b"\x00" * ((4 - (len(body) + 8) % 4) % 4)
+    new_sp = struct.pack('<HHI', 0x0001, 28, 8 + len(body)) + body
+
+    # --- build <provider> START_TAG + END_TAG (attrs sorted by android attr id: name < authorities) ---
+    def start_tag(name_idx, attrs):
+        hdr = struct.pack('<HHI', 0x0102, 16, 36 + 20*len(attrs))
+        node = struct.pack('<II', 0, 0xffffffff)
+        ext = struct.pack('<IIHHHHHH', 0xffffffff, name_idx, 20, 20, len(attrs), 0, 0, 0)
+        ab = b"".join(struct.pack('<IIIHBBI', ns, nm, vs, 8, 0, 0x03, vs) for ns, nm, vs in attrs)
+        return hdr + node + ext + ab
+    def end_tag(name_idx):
+        return struct.pack('<HHIIIII', 0x0103, 16, 24, 0, 0xffffffff, 0xffffffff, name_idx)
+    prov = start_tag(i_provider, [(i_android, i_name, i_val1), (i_android, i_auth, i_val2)]) + end_tag(i_provider)
+
+    # --- locate </application> and splice provider before it ---
+    pos = sp_off + sp_size
+    i_application = find("application")
+    app_depth = None; depth = 0; insert_at = None
+    while pos + 8 <= len(raw):
+        ct, chs, csz = struct.unpack('<HHI', raw[pos:pos+8])
+        if ct == 0x0102:
+            nm = struct.unpack('<I', raw[pos+20:pos+24])[0]; depth += 1
+            if nm == i_application and app_depth is None: app_depth = depth
+        elif ct == 0x0103:
+            nm = struct.unpack('<I', raw[pos+20:pos+24])[0]
+            if app_depth is not None and depth == app_depth and nm == i_application:
+                insert_at = pos; break
+            depth -= 1
+        if csz <= 0: break
+        pos += csz
+    if insert_at is None:
+        raise SystemExit("could not locate </application>")
+
+    after_pool = raw[sp_off+sp_size:]
+    rel = insert_at - (sp_off + sp_size)
+    out = raw[:sp_off] + new_sp + after_pool[:rel] + prov + after_pool[rel:]
+    out = out[:4] + struct.pack('<I', len(out)) + out[8:]   # fix file-header total size
+    return out
 
 def raw_entries(path):
     # yield (zinfo, raw_bytes_as_stored_or_deflated, compress_type) by reading local headers directly,
