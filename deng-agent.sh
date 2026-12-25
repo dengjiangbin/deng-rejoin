@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-55"
-AGENT_LABEL="v1.3.5"
+AGENT_VERSION="2026.12.26-56"
+AGENT_LABEL="v1.3.6"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -674,7 +674,8 @@ canon_url(){ case "$1" in ps\|*) printf '%s' "${1#ps|}";; pj\|*) local r=${1#pj|
 target_url(){ canon_url "$(local_target)"; }
 # Links set per package on the website ("<pkg> <canonical target>" per line), shared with code616.
 PKG_LINKS="${C616_CFG%/*}/pkg_links"
-pkg_target(){ [ -f "$PKG_LINKS" ] && awk -v p="$1" '$1==p{print $2; exit}' "$PKG_LINKS"; }
+PKG_WEB="$PKG_LINKS.web"   # what the website set; PKG_LINKS = that + each clone's own Auto private server (the monitor rejoins with it)
+pkg_target(){ local f="$PKG_WEB"; [ -f "$f" ] || f="$PKG_LINKS"; [ -f "$f" ] && awk -v p="$1" '$1==p{print $2; exit}' "$f"; }
 want_target(){ local t; t=$(pkg_target "$1"); [ -n "$t" ] && printf '%s' "$t" || local_target; }   # package link, else the phone's link
 # AUTO PRIVATE SERVER: when a clone has no private-server target and the toggle is on, make the clone create its OWN
 # free private server on the game it's set to and farm there alone. 1 package = 1 private server, cached & reused.
@@ -691,36 +692,28 @@ ps_clone_cookie(){ local pkg="$1" T="/data/data/$pkg/app_webview/Default/Cookies
 # Join link of a private server the clone's account owns (the id from create or from my-private-servers).
 # Roblox's create and list answers carry no link: PATCH /v1/vip-servers/{id} returns it (switching the server on if it
 # was off); a server that has no join code yet gets one with newJoinCode. Prints the clone deep link, or nothing.
-# A private server's join link is now a SHARE link: roblox://navigation/share_links?code=<code>&type=Server. The old
-# placeId&privateServerLinkCode deeplink is retired ("invalid link"). We enable joining + refresh the join code, pull the
-# server's own link code, then mint a share-link id for it via Roblox's sharelinks API and build the new deep link. Each
-# clone owns its own server, so this is per-clone (no 524). Every response is logged so the exact request shape can be
-# confirmed from the diagnostic and tightened.
-ps_link_for(){ local id="$1" ck="$2" csrf="$3" place="$4" r link lc gen gid dl b
+# The only link the app opens is the share link (/share?code=…&type=Server) and the PATCH answer already carries it in .link:
+# use that code as it is. (v1.3.0-1.3.5 dropped it and built an old-style link from joinCode, which Roblox ignores -> public.)
+ps_share(){ [[ "$1" =~ ^roblox://navigation/share_links\?code= ]] && ps_valid "$1"; }
+ps_link_for(){ local id="$1" ck="$2" csrf="$3" r link dl
   r=$(curl -sS -m 20 -X PATCH -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d '{"active":true,"newJoinCode":true}' "https://games.roblox.com/v1/vip-servers/$id" 2>/dev/null)
-  link=$(jq -r '.link // empty' <<<"$r" 2>/dev/null)
-  pslog "server $id: vip PATCH -> link=$(printf '%s' "${link:-<none>}" | cut -c1-90) | resp=$(printf '%s' "$r" | tr -d '\n' | sed -E 's/([A-Za-z0-9_-]{8})[A-Za-z0-9_-]{8,}/\1…/g' | cut -c1-140)"
-  lc=$(printf '%s' "$link" | sed -nE 's/.*privateServerLinkCode=([A-Za-z0-9_-]+).*/\1/p')          # the server's own link code
-  [ -n "$lc" ] || lc=$(jq -r '.joinCode // .accessCode // empty' <<<"$r" 2>/dev/null)
-  [ -n "$lc" ] || { pslog "server $id: no link code in response: $(printf '%s' "$r" | tr -d '\n' | sed -E 's/([A-Za-z0-9_-]{6})[A-Za-z0-9_-]{10,}/\1…/g' | cut -c1-160)"; return 1; }
-  # mint a share-link id for this server (new join format)
-  for b in "{\"linkType\":\"Server\",\"data\":{\"placeId\":$place,\"linkCode\":\"$lc\"}}" "{\"linkType\":\"Server\",\"data\":{\"placeId\":$place,\"privateServerLinkCode\":\"$lc\"}}"; do
-    gen=$(curl -sS -m 20 -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "$b" "https://apis.roblox.com/sharelinks/v1/generate" 2>/dev/null)
-    gid=$(jq -r '.linkId // .id // .shareId // empty' <<<"$gen" 2>/dev/null)
-    if [[ "$gid" =~ ^[A-Za-z0-9_-]{6,128}$ ]]; then dl="roblox://navigation/share_links?code=$gid&type=Server"
-      ps_valid "$dl" && { pslog "server $id: minted share link ok"; printf '%s' "$dl"; return 0; }; fi
-    pslog "server $id: sharelinks generate -> $(printf '%s' "$gen" | tr -d '\n' | sed -E 's/([A-Za-z0-9_-]{10})[A-Za-z0-9_-]{8,}/\1…/g' | cut -c1-160)"
-  done
-  # fallback: the https private-server web link — the clone's Roblox app opens it straight into the server via its https
-  # VIEW intent. This link form is live (it's what a pasted private-server link uses) even though the old roblox://
-  # placeId&linkCode deeplink and the sharelinks mint are not reliable, so every clone's own server stays joinable (no 524).
-  dl="https://www.roblox.com/games/$place?privateServerLinkCode=$lc"
-  if ps_valid "$dl"; then pslog "server $id: https private-server web link (share-link mint unavailable)"; printf '%s' "$dl"; return 0; fi
+  link=$(jq -r '.link // empty' <<<"$r" 2>/dev/null); dl=$(to_deeplink "$link" 2>/dev/null)
+  if ps_share "$dl"; then pslog "server $id: share link ok"; printf '%s' "$dl"; return 0; fi
+  pslog "server $id: no share link (.link=$(printf '%s' "${link:-<none>}" | sed -E 's/([Cc]ode=)[A-Za-z0-9_-]+/\1<hidden>/g' | cut -c1-90)) resp=$(printf '%s' "$r" | tr -d '\n' | sed -E 's/([A-Za-z0-9_-]{6})[A-Za-z0-9_-]{10,}/\1…/g' | cut -c1-140)"
   return 1; }
+# The Termux monitor does most rejoins and only knows PKG_LINKS: without the clone's own server in it, every crash or
+# disconnect put the clone back in public. A private server the member set (website or phone) always stays as it is.
+ps_links_sync(){ local tmp="$PKG_LINKS.agent.$BASHPID" on cf b p pl t c; : > "$tmp"
+  on=$(cfg_num AUTOPS 0); [ -f "$PKG_WEB" ] && cat "$PKG_WEB" >> "$tmp"
+  [ "$on" = 1 ] && for cf in "$PS_CACHE"/*; do b=${cf##*/}; case "$b" in *.nofree2.*|'*') continue;; esac
+    p=${b%.*}; pl=${b##*.}; c=$(cat "$cf" 2>/dev/null); ps_share "$c" || continue
+    t=$(want_target "$p"); case "$t" in "pj|$pl|"*) ;; *) continue;; esac
+    awk -v p="$p" '$1!=p' "$tmp" > "$tmp.n"; printf '%s ps|%s\n' "$p" "$c" >> "$tmp.n"; mv "$tmp.n" "$tmp"; done
+  if [ ! -s "$tmp" ]; then rm -f "$tmp" "$PKG_LINKS"; else chmod 600 "$tmp"; cmp -s "$tmp" "$PKG_LINKS" && rm -f "$tmp" || mv "$tmp" "$PKG_LINKS"; fi; }
 auto_ps(){ local pkg="$1" place="$2"
   [[ "$place" =~ ^[0-9]{1,20}$ ]] || return 0
   mkdir -p "$PS_CACHE" 2>/dev/null; local cf="$PS_CACHE/$pkg.$place" c   # one link per clone AND map
-  if [ -f "$cf" ]; then c=$(cat "$cf" 2>/dev/null); ps_valid "$c" && { pslog "${pkg##*.}: reusing cached private-server link"; printf '%s' "$c"; return 0; }; fi
+  if [ -f "$cf" ]; then c=$(cat "$cf" 2>/dev/null); ps_share "$c" && { pslog "${pkg##*.}: reusing cached private-server link"; printf '%s' "$c"; return 0; }; fi
   # this map was already found to give no free private server (and the account owns none): public, never asked again
   # (switching Auto private server off and on clears it, e.g. after the account got a server)
   local nf="$PS_CACHE/$pkg.nofree2.$place"
@@ -736,13 +729,13 @@ auto_ps(){ local pkg="$1" place="$2"
   # 1) the account already owns a private server on this map (ours first, then any): reuse it, no new server needed
   pr=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" "https://games.roblox.com/v1/private-servers/my-private-servers?universeId=$uni&itemsPerPage=25" 2>/dev/null)
   id=$(jq -r --arg u "$uni" --arg n "deng-${pkg##*.}" 'try ([.data[]? | select((.universeId|tostring)==$u)] | (map(select(.name==$n)) + map(select(.active==true)) + .) | .[0].privateServerId // empty) catch ""' <<<"$pr" 2>/dev/null)
-  if [[ "$id" =~ ^[0-9]+$ ]] && dl=$(ps_link_for "$id" "$ck" "$csrf" "$place"); then
-    printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; pslog "${pkg##*.}: using its own private server $id"; printf '%s' "$dl"; return 0; fi
+  if [[ "$id" =~ ^[0-9]+$ ]] && dl=$(ps_link_for "$id" "$ck" "$csrf"); then
+    printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; ps_links_sync; pslog "${pkg##*.}: using its own private server $id"; printf '%s' "$dl"; return 0; fi
   # 2) none yet: create one (free where the map allows it), then ask for its join link
   local resp; resp=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Content-Type: application/json' -d "{\"name\":\"deng-${pkg##*.}\"}" "$ep" 2>/dev/null)
   id=$(jq -r '.vipServerId // empty' <<<"$resp" 2>/dev/null)
-  if [[ "$id" =~ ^[0-9]+$ ]] && dl=$(ps_link_for "$id" "$ck" "$csrf" "$place"); then
-    printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; pslog "${pkg##*.}: created private server $id on universe $uni"; printf '%s' "$dl"; return 0; fi
+  if [[ "$id" =~ ^[0-9]+$ ]] && dl=$(ps_link_for "$id" "$ck" "$csrf"); then
+    printf '%s\n' "$dl" > "$cf"; chmod 600 "$cf"; ps_links_sync; pslog "${pkg##*.}: created private server $id on universe $uni"; printf '%s' "$dl"; return 0; fi
   : > "$nf"; pslog "${pkg##*.}: no private server (create: $(printf '%s' "$resp" | tr -d '\n' | cut -c1-140)) -> random public server"; return 0; }
 want_url(){ local pkg="$1" t; t=$(want_target "$pkg")
   [ "$(cfg_num AUTOPS 0)" = 1 ] || rm -f "$PS_CACHE"/*.nofree2.* 2>/dev/null   # off: forget 'no free server', next time on asks again
@@ -758,13 +751,13 @@ want_url(){ local pkg="$1" t; t=$(want_target "$pkg")
     elif [[ "$place" =~ ^[0-9]{1,20}$ ]]; then t="pj|$place|"; fi   # auto_ps couldn't make one → random public, NOT a shared link
   fi
   canon_url "$t"; }
-write_pkg_links(){ local cfg="$1" tmp="$PKG_LINKS.agent.$$" n=0 p one t
+write_pkg_links(){ local cfg="$1" tmp="$PKG_WEB.$BASHPID" p one t
   mkdir -p "${PKG_LINKS%/*}"; : > "$tmp"
   while IFS= read -r p; do allowed "$p" || continue
     one=$(jq -c --arg p "$p" '{target:.pkg_targets[$p]}' <<<"$cfg"); t=$(remote_target "$one")
-    [ -n "$t" ] && { printf '%s %s\n' "$p" "$t" >> "$tmp"; n=$((n+1)); }
+    [ -n "$t" ] && { printf '%s %s\n' "$p" "$t" >> "$tmp"; }
   done < <(jq -r '.pkg_targets // {} | keys[]' <<<"$cfg" 2>/dev/null)
-  if [ "$n" = 0 ]; then rm -f "$tmp" "$PKG_LINKS"; else chmod 600 "$tmp"; cmp -s "$tmp" "$PKG_LINKS" && rm -f "$tmp" || mv "$tmp" "$PKG_LINKS"; fi
+  chmod 600 "$tmp"; mv "$tmp" "$PKG_WEB"; ps_links_sync
   # the saved link bank, so the Termux menu can pick one: "<canonical target> <name>" per line
   local bk="${C616_CFG%/*}/link_bank" i cnt nm; : > "$bk.$$"; cnt=$(jq '.links // [] | length' <<<"$cfg" 2>/dev/null || echo 0)
   for ((i=0;i<cnt;i++)); do nm=$(jq -r ".links[$i].name" <<<"$cfg" | tr -cd 'A-Za-z0-9 _.-' | cut -c1-24); t=$(remote_target "$(jq -c ".links[$i]" <<<"$cfg")")
@@ -1862,6 +1855,8 @@ mirror_start(){ local st="$1" pkgs cols sz w h
 # changed or the helper died. When Floating is off, stop it. (Replaces the old freeform resize this ROM refused.)
 float_sync(){ local st="$1" pkgs last
   if ! float_on; then mirror_stop; [ -d "$FLOATED" ] && rm -f "$FLOATED"/* 2>/dev/null; return 0; fi
+  [ -f "$BASE/.mirror.refused" ] && return 0
+  if grep -q 'DENGMIRROR\].*addView FAILED' "$BASE/agent.log" 2>/dev/null; then : > "$BASE/.mirror.refused"; mirror_stop; flog "mirror: this ROM refuses the overlay — helper stopped for good"; return 0; fi
   pkgs=$(jq -r '[.list[]?|select(.running==true)|.pkg]|sort|join(",")' <<<"$st" 2>/dev/null)
   [ -n "$pkgs" ] || return 0
   mkdir -p "$FLOATED"; last=$(cat "$FLOATED/.set" 2>/dev/null)
@@ -1905,17 +1900,9 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # After an agent update, give Auto private server one fresh try per version: clear the "no free PS → public"
                # block an earlier bad join link set, so this version's link logic is retried instead of staying on public.
                [ "$(cat "$BASE/.psreset.ver" 2>/dev/null)" = "$AGENT_VERSION" ] || { printf '%s' "$AGENT_VERSION" > "$BASE/.psreset.ver" 2>/dev/null; rm -f "$PS_CACHE"/* 2>/dev/null; }   # also drops stale cached links so a fresh one is minted
-               # Auto-PS sweep: a clone that was ALREADY signed in skips the sign-in join (the only path that applies Auto-PS),
-               # so it sits in a public server. After Start, move each running clone into its OWN private server. want_url mints
-               # /returns its per-clone link and logs the vip-server + share-link API result; we only rejoin when a real
-               # private-server link came back, so a clone that can't get one keeps farming in public (never flapped). Once per Start.
-               [ "$(cfg_num AUTOPS 0)" = 1 ] && ( sleep 75
-                 for ap in "${APPS[@]}"; do is_clone "$ap" || continue; [ -f "$HOLDD/$ap" ] && continue
-                   root "pidof '$ap'" >/dev/null 2>&1 || continue
-                   apu=$(want_url "$ap" 2>/dev/null)
-                   case "$apu" in *navigation/share_links*|*privateServerLinkCode*) flog "auto-ps sweep: ${ap##*.} -> own private server"; rejoin_one "$ap" "$apu" >/dev/null 2>&1;; esac
-                   sleep 10
-                 done ) >/dev/null 2>&1 &
+               # Auto private server: get every clone's own link BEFORE anything opens, so the Termux Start opens it straight in
+               # there (cached afterwards: only the first Start pays these few seconds). Empty clones are skipped by auto_ps.
+               [ "$(cfg_num AUTOPS 0)" = 1 ] && for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] || { is_clone "$p" && want_url "$p" >/dev/null 2>&1; }; done
                optimize_device   # free RAM/CPU for the clones (animations off + kill cached background apps) on every Start
                start_busy && start_cut   # a Start already opening clones in the background: cut it, this press starts fresh
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
@@ -2718,12 +2705,15 @@ ps_fallback(){ local p="$1" now="$2" cf place sf since
   sf="$CMNT/$p.stuck"; mkdir -p "$CMNT"
   if [ -s "$sf" ]; then since=$(cat "$sf" 2>/dev/null); [[ "$since" =~ ^[0-9]+$ ]] || { since=$now; printf '%s' "$now" > "$sf"; }
   else since=$now; printf '%s' "$now" > "$sf"; fi
-  [ $((now-since)) -ge 80 ] || return 0
+  [ $((now-since)) -ge 180 ] || return 0   # a normal load on a full phone takes 1-2 min: 80s threw good links away
   place=${cf##*.}
   rm -f "$PS_CACHE/$p".* 2>/dev/null
-  [[ "$place" =~ ^[0-9]+$ ]] && : > "$PS_CACHE/$p.nofree2.$place"
   rm -f "$sf" 2>/dev/null
-  say "${p##*.}: private-server link didn't work (Roblox: invalid link) — switched to a public server and rejoined."
+  if [ ! -f "$CMNT/$p.psfail" ]; then : > "$CMNT/$p.psfail"
+    say "${p##*.}: not in its private server after 3 min — trying once more with a fresh link."
+  else rm -f "$CMNT/$p.psfail"; [[ "$place" =~ ^[0-9]+$ ]] && : > "$PS_CACHE/$p.nofree2.$place"
+    say "${p##*.}: private server didn't open twice — switched to a public server and rejoined."; fi
+  ps_links_sync
   local u; u=$(want_url "$p" 2>/dev/null); [ -n "$u" ] && rejoin_one "$p" "$u" >/dev/null 2>&1; }
 clone_maint(){ local st="$1" now p state seen f; [ "$(mon_on)" = true ] || return 0
   now=$(date +%s); mkdir -p "$CAPSEENP"
@@ -2739,6 +2729,7 @@ clone_maint(){ local st="$1" now p state seen f; [ "$(mon_on)" = true ] || retur
         fi ;;
       dc)      rm -f "$CAPSEENP/$p" 2>/dev/null; maint_reconnect "$p"; ps_fallback "$p" "$now" ;;   # disconnected / join-error → tap Coba Lagi, and self-heal a dead private-server link
       joining) rm -f "$CAPSEENP/$p" 2>/dev/null; ps_fallback "$p" "$now" ;;                          # stuck "Joining Map" with a bad private-server link → public (never pokes a normal/public join)
+      ingame|idle) rm -f "$CAPSEENP/$p" "$CMNT/$p.stuck" "$CMNT/$p.psfail" 2>/dev/null ;;
       *)       rm -f "$CAPSEENP/$p" "$CMNT/$p.stuck" 2>/dev/null ;;                                   # in game / opening / rejoining → reset both timers
     esac
   done < <(jq -r '.list[]? | select(.running==true) | [.pkg,.state] | @tsv' <<<"$st" 2>/dev/null)
