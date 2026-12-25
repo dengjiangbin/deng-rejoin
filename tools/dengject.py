@@ -191,6 +191,108 @@ def defloat_dex(data):
     b[8:12] = struct.pack('<I', _zlib.adler32(bytes(b[12:])) & 0xffffffff)
     return bytes(b)
 
+# ---- FLOATING FIX (preferred over the neuter above): keep AppCloner's "Floating app" ENABLED and fix the one Android-12
+# crash instead of disabling floating. AppCloner's floating runtime lives in the encrypted asset assets/natives_sec_blob.dat
+# (AES-256-ECB/PKCS5, key is a const-string in Utils.getSecondaryClassLoader; SimpleCrypt just does Cipher "AES"). Inside is
+# a plain classes.dex whose FloatingApp$2.invoke proxies IWindowSession.add*/relayout to force the app's windows floating.
+# It reads the LayoutParams from a FIXED arg index (args[2]) — but on Android 12 those binder signatures gained/moved a
+# param, so args[2] is an Integer and the hard `check-cast ... WindowManager$LayoutParams` throws
+# ("Integer cannot be cast to WindowManager$LayoutParams"), killing the clone ~100 ms after the splash. The fix scans the
+# args array for whichever element actually IS a LayoutParams (robust on every API) — the existing `if-eqz v2,:cond_aa`
+# already handles "none found" by passing the call straight through. We decrypt → baksmali → patch that one method →
+# smali → re-encrypt with the same key, and leave DefaultProvider's floating gate untouched so floating stays on. AES is
+# done with the phone's openssl (already required for release-signature checks); any failure returns None and build()
+# falls back to the neuter above, so a clone can never end up broken — worst case is floating-off (the old behaviour).
+FLOAT_ASSET = "assets/natives_sec_blob.dat"
+FLOAT_KEYS = ["veXR89fv5n8vdJRVbc8hNsrpJsNQfGyZ"]   # known AppCloner secondary-blob key for this build; else auto-extracted
+
+def _openssl_aes(decrypt, keyhex, data, work, nopad=False):
+    import subprocess as _s
+    fin = _os.path.join(work, "aes_in.bin"); fout = _os.path.join(work, "aes_out.bin")
+    open(fin, "wb").write(data)
+    cmd = ["openssl", "enc", "-aes-256-ecb"] + (["-d"] if decrypt else []) + ["-K", keyhex, "-in", fin, "-out", fout]
+    if nopad: cmd.append("-nopad")
+    _s.check_call(cmd, stdout=_s.DEVNULL, stderr=_s.DEVNULL)
+    d = open(fout, "rb").read(); _os.remove(fin); _os.remove(fout); return d
+
+def _find_float_key(z, blob, work):
+    def ok(kb):
+        if len(kb) not in (16, 24, 32): return False
+        try: return _openssl_aes(True, kb.hex(), blob[:16], work, nopad=True)[:4] == b'dex\n'
+        except Exception: return False
+    for k in FLOAT_KEYS:
+        kb = k.encode()
+        if ok(kb): return kb
+    seen = set(); tries = 0
+    for n in z.namelist():
+        if n == "classes.dex" or (n.startswith("classes") and n.endswith(".dex") and n[7:-4].isdigit()):
+            b = z.read(n)
+            for m in _re.finditer(rb'[\x21-\x7e]{16,80}', b):
+                run = m.group()
+                for L in (32, 24, 16):
+                    if len(run) >= L:
+                        for s in (run[:L], run[-L:]):
+                            if s not in seen:
+                                seen.add(s); tries += 1
+                                if tries > 20000: return None
+                                if ok(s): return s
+    return None
+
+# exact FloatingApp$2 fixed-index cast (same AppCloner build across all our clones) -> scan args for the LayoutParams
+_FLOAT2_OLD = ("    :cond_2c\n    const/4 v1, 0x2\n\n    aget-object v2, p3, v1\n\n"
+               "    check-cast v2, Landroid/view/WindowManager$LayoutParams;\n")
+_FLOAT2_NEW = ("    :cond_2c\n    const/4 v2, 0x0\n\n    array-length v3, p3\n\n    const/4 v4, 0x0\n\n"
+               "    :deng_sw_loop\n    if-ge v4, v3, :deng_sw_done\n\n    aget-object v5, p3, v4\n\n"
+               "    instance-of v1, v5, Landroid/view/WindowManager$LayoutParams;\n\n    if-eqz v1, :deng_sw_next\n\n"
+               "    move-object v2, v5\n\n    check-cast v2, Landroid/view/WindowManager$LayoutParams;\n\n"
+               "    goto :deng_sw_done\n\n    :deng_sw_next\n    add-int/lit8 v4, v4, 0x1\n\n    goto :deng_sw_loop\n\n"
+               "    :deng_sw_done\n")
+
+def _patch_floating2(text):
+    return text.replace(_FLOAT2_OLD, _FLOAT2_NEW) if text.count(_FLOAT2_OLD) == 1 else None
+
+def fix_floating_asset(in_apk, tools_dir, work):
+    """Return patched+re-encrypted natives_sec_blob.dat bytes (floating fixed), or None to fall back to the neuter."""
+    try:
+        with zipfile.ZipFile(in_apk) as z:
+            if FLOAT_ASSET not in z.namelist():
+                print("[float-fix] no floating asset in this clone — using neuter"); return None
+            zi = z.getinfo(FLOAT_ASSET); blob = z.read(FLOAT_ASSET)
+            key = _find_float_key(z, blob, work)
+        if not key:
+            print("[float-fix] secondary-blob key not found — using neuter"); return None
+        kh = key.hex()
+        dex = _openssl_aes(True, kh, blob, work)
+        if dex[:4] != b'dex\n':
+            print("[float-fix] decrypt gave non-dex — using neuter"); return None
+        fdx = _os.path.join(work, "sec.dex"); open(fdx, "wb").write(dex)
+        smdir = _os.path.join(work, "secsm")
+        env = dict(_os.environ); env.pop("CLASSPATH", None)
+        bak = _os.path.join(tools_dir, "baksmali.jar"); sm = _os.path.join(tools_dir, "smali.jar")
+        _sub.check_call(["java", "-jar", bak, "d", fdx, "-o", smdir], env=env,
+                        stdout=open(_os.path.join(work, "secbak.log"), "w"), stderr=_sub.STDOUT)
+        tgt = None
+        for root, _dirs, files in _os.walk(smdir):
+            if "FloatingApp$2.smali" in files:
+                tgt = _os.path.join(root, "FloatingApp$2.smali"); break
+        if not tgt:
+            print("[float-fix] FloatingApp$2 not found in secondary dex — using neuter"); return None
+        patched = _patch_floating2(open(tgt, encoding="utf-8").read())
+        if patched is None:
+            print("[float-fix] FloatingApp$2 cast pattern not matched (AppCloner changed?) — using neuter"); return None
+        open(tgt, "w", encoding="utf-8").write(patched)
+        outdex = _os.path.join(work, "sec_patched.dex")
+        _sub.check_call(["java", "-jar", sm, "a", smdir, "-o", outdex], env=env,
+                        stdout=open(_os.path.join(work, "secsm.log"), "w"), stderr=_sub.STDOUT)
+        pbytes = open(outdex, "rb").read()
+        enc = _openssl_aes(False, kh, pbytes, work)
+        if _openssl_aes(True, kh, enc, work) != pbytes:          # sanity: clone's loader will get back exactly our dex
+            print("[float-fix] re-encrypt round-trip mismatch — using neuter"); return None
+        print("[float-fix] floating A12 crash patched (FloatingApp$2 arg-scan); floating stays ENABLED")
+        return (enc, zi.compress_type)
+    except Exception as e:
+        print("[float-fix] skipped (%r) — using neuter" % e); return None
+
 # ---- HOOK MODE: run the Door from INSIDE Roblox's own AppAssetsContentProvider.onCreate, so the manifest is NEVER
 # touched (stays byte-identical to the original — no added <provider>, no new authority). We disassemble the one dex
 # that holds that class, splice a 3-line call into onCreate, reassemble it, and append our helper dex (the static run()).
@@ -298,7 +400,10 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None):
             maxn = max(maxn, int(nm[7:-4]))
     dex_name = "classes%d.dex" % (maxn + 1)
 
-    defloated = False
+    # Prefer FIXING floating (keep it on) over neutering it. If this yields patched asset bytes, we leave the floating gate
+    # in DefaultProvider untouched; otherwise we fall back to the neuter below so the clone still runs (floating off).
+    float_fix = fix_floating_asset(in_apk, tools_dir, work)
+    defloated = False; floated_fixed = False
     srczip = zipfile.ZipFile(in_apk)
     for zi, data in entries:
         n = zi.filename
@@ -307,11 +412,14 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None):
             continue
         if n == dex_name:
             raise SystemExit("source already has " + dex_name + " (dex count changed?) — rerun")
+        if n == FLOAT_ASSET and float_fix is not None:                    # swap in the floating-A12-fixed secondary blob
+            enc, ct = float_fix; add(n, enc, prefer_store=(ct == 0)); floated_fixed = True; continue
         # AndroidManifest.xml is copied VERBATIM — hook mode never touches it (that's the whole point).
         if (n == "classes.dex" or (n.startswith("classes") and n.endswith(".dex") and n[7:-4].isdigit())):
             if n == assets_dex:
                 add(n, hooked_bytes, prefer_store=False); continue        # the onCreate-hooked dex
-            fixed = defloat_dex(srczip.read(n))                           # the AppCloner FloatingApp neuter (other clones)
+            # Only neuter floating when we could NOT fix it; a successful fix keeps the gate on (floating works).
+            fixed = defloat_dex(srczip.read(n)) if float_fix is None else None
             if fixed is not None:
                 add(n, fixed, prefer_store=False); defloated = True; continue
         # copy verbatim (preserve original compression + bytes), manifest included
@@ -328,8 +436,9 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None):
     eocd = struct.pack("<IHHHHIIH", 0x06054b50, 0, 0, len(central), len(central), cd_size, cd_off, 0)
     out.write(eocd)
     open(out_apk, "wb").write(out.getvalue())
+    fl = " [floating FIXED — on]" if floated_fixed else (" [floating neutered]" if defloated else "")
     print("INJECTED %d entries -> %s (%d bytes) [hooked %s.onCreate, manifest untouched]%s"
-          % (len(central), out_apk, out.tell(), HOST_CLASS, " [floating neutered]" if defloated else ""))
+          % (len(central), out_apk, out.tell(), HOST_CLASS, fl))
     return 0
 
 if __name__ == "__main__":
