@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-42"
-AGENT_LABEL="v1.2.2"
+AGENT_VERSION="2026.12.25-43"
+AGENT_LABEL="v1.2.3"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1719,7 +1719,7 @@ float_tile(){ local idx="$1" n="$2" w="$3" h="$4" cols rows col row tw th
   [ "$cols" -le "$n" ] || cols="$n"
   rows=$(( (n + cols - 1) / cols )); col=$(( idx % cols )); row=$(( idx / cols )); tw=$(( w / cols )); th=$(( h / rows ))
   printf '%s %s %s %s' "$(( col*tw ))" "$(( row*th ))" "$(( col*tw + tw ))" "$(( row*th + th ))"; }
-float_place(){ local p="$1" idx="${2:-0}" n="${3:-1}" i tid rect sz w h bounds; allowed "$p" || return 1
+float_place(){ local p="$1" idx="${2:-0}" n="${3:-1}" i tid rect sz w h bounds act; allowed "$p" || return 1
   flog "${p##*.}: start — Floating is ON (slot ${idx} of ${n})"
   root "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1; true" >/dev/null 2>&1
   flog "${p##*.}: freeform globals set (enable_freeform_support=1, force_resizable_activities=1)"
@@ -1733,12 +1733,18 @@ float_place(){ local p="$1" idx="${2:-0}" n="${3:-1}" i tid rect sz w h bounds; 
   for i in $(seq 1 20); do root "pidof '$p'" >/dev/null 2>&1 && { tid=$(freeform_taskid "$p"); [ -n "$tid" ] && break; }; sleep 1; done
   if [ -z "$tid" ]; then flog "${p##*.}: FAILED — no running task id after 20s (clone not up, crashed, or dumpsys format differs on this ROM)"; return 1; fi
   flog "${p##*.}: task id = $tid"
+  # The ROM refused am/wm resize on the last build because the task was still FULL-SCREEN — a full-screen task isn't
+  # resizable. So first switch the clone into a real freeform window the way the rival does: relaunch its own activity in
+  # windowing-mode 5, reordering to front + single-top so Roblox is NOT recreated (the running game instance is kept).
+  act=$(root "cmd package resolve-activity --brief '$p' 2>/dev/null | tail -1" 2>/dev/null | tr -d '\r')
+  if [ -n "$act" ] && [[ "$act" == */* ]]; then
+    root "am start -n '$act' --windowingMode 5 --activity-reorder-to-front --activity-single-top" >/dev/null 2>&1
+    flog "${p##*.}: switched task to freeform (am start --windowingMode 5 reorder, $act)"; sleep 1
+  else flog "${p##*.}: could not resolve the clone's activity to switch it to freeform (got '${act:-}')"; fi
   if [ -n "$rect" ]; then
     if root "am task $tid resize $rect" >/dev/null 2>&1; then flog "${p##*.}: am task $tid resize [$rect] — ok"
     elif root "wm task-resize $tid $rect" >/dev/null 2>&1; then flog "${p##*.}: wm task-resize [$rect] — ok (am resize failed)"
-    else flog "${p##*.}: WARNING — resize to [$rect] failed on this ROM (am task + wm task-resize both refused)"; fi
-    # raise the clone's window so it's actually on screen (not hidden behind Termux / the launcher)
-    root "am task $tid move-to-front" >/dev/null 2>&1; flog "${p##*.}: raised window to front (am task move-to-front)"
+    else flog "${p##*.}: WARNING — resize to [$rect] STILL refused after the freeform switch (am task + wm task-resize both failed)"; fi
     # read back where it actually landed, so a test shows if the resize took
     bounds=$(root "dumpsys activity activities 2>/dev/null | grep -A6 -iE '#$tid |taskId=$tid' | grep -oiE 'bounds=\[[0-9,-]+\]\[[0-9,-]+\]|Bounds=Rect\([^)]*\)' | head -1" 2>/dev/null)
     flog "${p##*.}: window bounds now = ${bounds:-<could not read back>}"
