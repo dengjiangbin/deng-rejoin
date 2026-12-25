@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-59"
-AGENT_LABEL="v1.3.9"
+AGENT_VERSION="2026.12.26-60"
+AGENT_LABEL="v1.4.0"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1357,19 +1357,29 @@ signin_autopsy(){
   root "logcat -d 2>/dev/null" 2>/dev/null | grep -iE "$pkg|coreinit|com\.moons\.core\.InitProvider" | grep -iE "auth|login|logout|session|cookie|roblosecurity|signed|credential|account|unauthorized|401" | tail -20 | sed -E 's/\.ROBLOSECURITY[^ ;"<]*/.ROBLOSECURITY=<hidden>/g; s/[A-Za-z0-9_+\/=.-]{40,}/<long>/g' | sed 's/^/    /'
   echo "${pkg##*.}: — end autopsy —"
 }
+# Who does Roblox say this cookie is? 0 = alive (WHO = its answer), 2 = Roblox itself said signed out / banned, 4 = no
+# answer (offline, rate limit, Roblox down). Only 2 is dead: a lost connection must never mark a good cookie dead.
+WHO=""
+cookie_who(){ local r code i
+  for i in 0 5 15 40; do [ "$i" = 0 ] || sleep "$i"
+    r=$(curl -sS -m 20 -w '\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$1" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
+    code=${r##*$'\n'}; WHO=${r%$'\n'*}
+    [ "$code" = 200 ] && jq -e '.id' <<<"$WHO" >/dev/null 2>&1 && return 0
+    case "$code" in 401|403) jq -e '.errors' <<<"$WHO" >/dev/null 2>&1 && return 2;; esac
+  done; return 4; }
 cookie_restore(){
   local pkg="$1" ck="$2"
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
-  [ "${#ck}" -gt 50 ] || { echo "${pkg##*.}: cookie empty/too short"; return 1; }
+  [ "${#ck}" -gt 50 ] || { echo "${pkg##*.}: cookie empty/too short"; return 3; }
   # Validate the cookie BEFORE spending 60s launching: an expired cookie can never hydrate, and the old flow blamed
   # "hydration" for it. If it's dead, say so plainly (the account needs a refresh/re-bank) and don't launch.
   local who uid uname
-  who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
+  cookie_who "$ck"; local wrc=$?; who="$WHO"
+  # 2 = Roblox rejected the cookie (the auto sign-in marks it Dead in the bank), 4 = no answer (nothing is marked)
+  [ "$wrc" != 2 ] || { echo "${pkg##*.}: ✗ cookie is expired/invalid ($(jq -r '.errors[0].message // "no auth"' <<<"$who" 2>/dev/null)) — Roblox says this account is signed out"; return 2; }
+  [ "$wrc" = 0 ] || { echo "${pkg##*.}: Roblox did not answer, cookie not checked"; return 4; }
   uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null)
-  # return 2 (not 1) so the caller knows Roblox itself rejected the cookie — a true dead signal (logged out / expired /
-  # flagged), distinct from an agent-side hiccup. The auto-sign-in loop uses this to mark the bank account Dead.
-  [ -n "$uid" ] || { echo "${pkg##*.}: ✗ cookie is expired/invalid ($(jq -r '.errors[0].message // "no auth"' <<<"$who" 2>/dev/null)) — Roblox says this account is signed out"; return 2; }
   # the bank learns which account this is (cookies are only checked here, when one is about to be used); $3 = its id in the
   # bank, $4 = accounts already on other clones of this phone: an unnamed cookie of one of those is skipped, not doubled
   CR_NAME="$uname"
@@ -1675,42 +1685,47 @@ cookie_restore_auto(){
   local p empties=()
   for p in "${APPS[@]}"; do is_clone "$p" || continue; SIGNED_T[$p]=0; [ "$(clone_signed "$p")" = true ] || empties+=("$p"); done
   [ ${#empties[@]} -gt 0 ] || { echo 'every clone is already signed in — nothing to fill'; return 0; }
-  api GET /api/device/cookie-bank; [ "$HTTP" = 200 ] || { echo 'could not read the account bank'; return 1; }
-  local bank="$RESP"   # kept: every api call below overwrites RESP (one dead cookie used to lose the whole list: "no working account left")
-  local n; n=$(jq -r '.cookies | length' <<<"$bank" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ] || { echo 'account bank is empty'; return 1; }
-  echo "${#empties[@]} empty clone(s), $n account(s) in the bank"
+  # The bank comes in batches. When one runs out the next is asked for, leaving out the ids already tried, so the walk
+  # only ends when a live cookie is in or the whole bank has been tried.
+  local ids=() cks=() nms=() tried="" at=0
+  bank_more(){ local i c m x=0; api POST /api/device/cookie-bank "{\"skip\":[${tried#,}]}"; [ "$HTTP" = 200 ] || return 1
+    while IFS=$'\t' read -r i c m; do [[ "$i" =~ ^[0-9]+$ ]] || continue; ids+=("$i"); cks+=("$c"); nms+=("$m"); tried="$tried,$i"; x=1; done < <(jq -r '.cookies[] | [.id,.cookie,.name] | @tsv' <<<"$RESP" 2>/dev/null)
+    [ "$x" = 1 ]; }
+  bank_more || { [ "$HTTP" = 200 ] && echo 'account bank is empty' || echo 'could not read the account bank'; return 1; }
+  echo "${#empties[@]} empty clone(s)"
   # Don't put one account on two clones. Seed 'taken' with the usernames already signed into the OTHER clones on this
   # phone, and add each account we assign — so a clone never grabs an account another clone is using (the litesb+litesd
   # both-NNoitraa23347 bug). Usernames compared lowercase; a blank name (never verified) can't be matched, so it falls
   # through to the normal validate.
-  local ok=0 used=" " cid ck j p got injected taken=" " q qu
+  local ok=0 cid ck p got injected taken=" " q qu rc miss again
   for q in "${APPS[@]}"; do is_clone "$q" || continue; case " ${empties[*]} " in *" $q "*) continue;; esac
     qu=$(user_of "$q" 2>/dev/null); [ -n "$qu" ] && taken="$taken${qu,,} "; done
   for p in "${empties[@]}"; do
-    got=0; injected=0
-    # Walk the bank for this clone: a dead/expired cookie no longer kills the whole sign-in — we fall through to the next
-    # account until one takes (or the bank runs out). cookie_restore validates the cookie cheaply BEFORE any launch, so a
-    # dead account fails fast; only a live cookie costs the launch+verify. Accounts used this run aren't tried again.
-    for (( j=0; j<n; j++ )); do
-      case "$used" in *" $j "*) continue ;; esac
-      cid=$(jq -r ".cookies[$j].id" <<<"$bank" 2>/dev/null); ck=$(jq -r ".cookies[$j].cookie" <<<"$bank" 2>/dev/null)
-      { [ -n "$ck" ] && [ "$ck" != null ]; } || { used="$used$j "; continue; }   # blank entry — skip, don't reuse it
-      local anm alo; anm=$(jq -r ".cookies[$j].name // empty" <<<"$bank" 2>/dev/null); alo=${anm,,}
-      if [ -n "$alo" ]; then case "$taken" in *" $alo "*) echo "— ${p##*.}: skipping @$anm (already signed in on another clone)"; used="$used$j "; continue;; esac; fi
+    got=0; injected=0; miss=0; again=()
+    # A dead cookie costs one quick check and the next one is tried, with no limit. A LIVE cookie that will not go in
+    # 3 times means the clone is the problem: stop there and leave those accounts for the other clones.
+    while :; do
+      [ "$at" -lt "${#ids[@]}" ] || bank_more || break
+      cid=${ids[$at]}; ck=${cks[$at]}; local anm=${nms[$at]} alo; alo=${anm,,}; at=$((at+1))
+      if [ -n "$alo" ]; then case "$taken" in *" $alo "*) echo "— ${p##*.}: skipping @$anm (already signed in on another clone)"; continue;; esac; fi
       echo "— ${p##*.} <- account #$cid"
       # empty clone + not yet carrying our Door → build the injected clone first, so the Door is present to install the
       # cookie in-process on launch. One-time per clone (then door_injected is true and this is skipped). Proven on A12:
       # the injected clone boots clean and signs in natively (Start injects + signs in by itself — the Lynx goal). Only
       # inject once per clone even if we try several accounts. Set INJECT=0 to turn auto-inject off; Test door still works.
       [ "$injected" = 1 ] || { [ "$(cfg_num INJECT 1)" = 1 ] && { door_injected "$p" || { echo "${p##*.}: building injected clone (first time, a few min)…"; door_inject "$p" >/dev/null 2>&1; }; }; injected=1; }
-      if cookie_restore "$p" "$ck" "$cid" "$taken"; then used="$used$j "; taken="$taken${CR_NAME,,} "; ok=$((ok+1)); got=1; break
-      else local rc=$?; used="$used$j "
-        if [ "$rc" = 2 ]; then api POST /api/device/cookie-dead "$(jq -nc --argjson id "$cid" '{id:$id}')" >/dev/null 2>&1
-          echo "${p##*.}: account #$cid is signed out — marked Dead in the bank, trying the next account"
-        elif [ "$rc" != 3 ]; then echo "${p##*.}: account #$cid didn't take — trying the next account"; fi
-      fi
+      cookie_restore "$p" "$ck" "$cid" "$taken"; rc=$?
+      case $rc in
+        0) taken="$taken${CR_NAME,,} "; ok=$((ok+1)); got=1; break;;
+        2) api POST /api/device/cookie-dead "{\"id\":$cid}" >/dev/null 2>&1; echo "${p##*.}: account #$cid is signed out — marked Dead in the bank, trying the next account";;
+        3) ;;
+        4) echo "auto sign-in stopped: Roblox is not answering (signed in $ok of ${#empties[@]})"; return 1;;
+        *) again+=("$((at-1))"); miss=$((miss+1)); echo "${p##*.}: account #$cid didn't take ($miss of 3)"
+           [ "$miss" -lt 3 ] || { echo "${p##*.}: 3 live accounts did not go in — this clone has a problem, moving on"; break; };;
+      esac
     done
-    [ "$got" = 1 ] || echo "${p##*.}: no working account left in the bank (refresh a cookie in the bank)"
+    [ "$got" = 1 ] || [ "$miss" -ge 3 ] || { [ "$HTTP" = 200 ] && echo "${p##*.}: no working account left in the bank" || { echo "auto sign-in stopped: could not read the account bank"; return 1; }; }
+    for q in "${again[@]}"; do ids+=("${ids[$q]}"); cks+=("${cks[$q]}"); nms+=("${nms[$q]}"); done
   done
   # shortcut: distinct-within-this-run only; the lasting clone<->account map (so a clone keeps its account across
   # runs, like a non-root rival's account provider) belongs on the server and is wired once the method is proven.
@@ -2447,7 +2462,7 @@ cookie_refresh(){
   local csrf; csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H 'Content-Type: application/json' 'https://auth.roblox.com/v1/authentication-ticket/' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
   # No CSRF token at all = Roblox won't authenticate this cookie for any action: it's dead/flagged (e.g. the account was
   # logged out). Mark it Dead in the bank so the badge tells the truth, instead of leaving it looking Alive.
-  [ -n "$csrf" ] || { api POST /api/device/cookie-dead "$(jq -nc --argjson id "$cid" '{id:$id}')"; echo 'refresh: no csrf (cookie dead/flagged) — marked Dead'; return 1; }
+  [ -n "$csrf" ] || { cookie_who "$ck"; if [ $? = 2 ]; then api POST /api/device/cookie-dead "$(jq -nc --argjson id "$cid" '{id:$id}')"; echo 'refresh: Roblox says signed out, marked Dead'; else fail; echo 'refresh: no csrf'; fi; return 1; }
   local tk; tk=$(curl -sS -m 20 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Referer: https://www.roblox.com/' 'https://auth.roblox.com/v1/authentication-ticket/' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="rbx-authentication-ticket"{print $2}')
   [ -n "$tk" ] || { fail; echo 'refresh: no ticket'; return 1; }
   local hdrs newck; hdrs=$(curl -sS -m 20 -D - -o /dev/null -X POST -H 'RBXAuthenticationNegotiation: 1' -H 'Content-Type: application/json' -d "{\"authenticationTicket\":\"$tk\"}" 'https://auth.roblox.com/v1/authentication-ticket/redeem' 2>/dev/null | tr -d '\r')
