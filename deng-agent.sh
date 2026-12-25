@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-33"
-AGENT_LABEL="v1.1.3"
+AGENT_VERSION="2026.12.25-34"
+AGENT_LABEL="v1.1.4"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1388,7 +1388,16 @@ cookie_restore(){
   open_one "$pkg" >/dev/null 2>&1
   local i signed=false
   for i in $(seq 1 12); do sleep 5; SIGNED_T[$pkg]=0; [ "$(clone_signed "$pkg")" = true ] && { signed=true; break; }; done
-  if [ "$signed" = true ]; then echo "${pkg##*.}: ✓ signed in natively — restore works"; return 0; fi
+  if [ "$signed" = true ]; then
+    echo "${pkg##*.}: ✓ signed in natively — restore works"
+    # Last mile of the Lynx goal: it's signed in but sitting at the Roblox lobby. Send it into the configured game now
+    # (same deep-link join the monitor uses) so it goes lobby → map instead of idling at home. If no place/server is set,
+    # leave it at the lobby (nothing to join). The monitor keeps it in game from here.
+    local ju; ju=$(want_url "$pkg" 2>/dev/null)
+    if [ -n "$ju" ]; then echo "${pkg##*.}: joining the game…"; rejoin_one "$pkg" "$ju" >/dev/null 2>&1
+    else echo "${pkg##*.}: signed in, but no place/server is set — set the map to auto-join"; fi
+    return 0
+  fi
   echo "${pkg##*.}: ✗ still signed out after 60s (Roblox did not hydrate a native session from the cookie)"
   signin_autopsy "$pkg"
   return 1
