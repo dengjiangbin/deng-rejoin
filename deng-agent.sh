@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-38"
-AGENT_LABEL="v1.1.8"
+AGENT_VERSION="2026.12.25-39"
+AGENT_LABEL="v1.1.9"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -2540,6 +2540,10 @@ clone_maint(){ local st="$1" now p state seen f; [ "$(mon_on)" = true ] || retur
 # does that manually (e.g. in a browser). Detection reads the clone's own client log for the verification wording, exactly
 # like the captcha check, and records the matched lines (tokens blanked) for the report so the wording can be confirmed.
 FACE_RE='age[ _-]?(verif|estimat)|verif[a-z]*[ _-]?(age|identity)|facial[ _-]?age|verify[ _-]?your[ _-]?age|id[ _-]?verification|identity[ _-]?verification|age[ _-]?(check|gate|restrict)'
+# The "Akun terkunci" / confirm-you're-human account lock. This one is NOT in the client log (it's a WebView dialog), so
+# face_check reads it off the screen as a fallback. Phrases straight from the dialog (ID + EN), kept specific so a normal
+# home screen never matches: "Akun terkunci", "aktivitas mencurigakan", "membuka kunci", "mengonfirmasi bahwa kamu adalah manusia".
+LOCK_RE='akun terkunci|account locked|aktivitas( yang)? mencurigakan|suspicious activity|membuka kunci akun|mengonfirmasi bahwa kamu|adalah manusia|confirm.{0,12}human|you are (a )?human|verify.{0,8}human'
 FACE_EV="$BASE/.facelock_ev"; FACED="${C616_CFG%/*}/face"   # shared dir so the Termux monitor can read it and skip rejoin
 face_check(){
   local pkg="$1" since="$2" now hit c found s0 f; now=$(date +%s)
@@ -2550,7 +2554,14 @@ face_check(){
     if [[ "$c" =~ ^[0-9]+$ ]] && [ "${s0:-}" = "$since" ] && [ $((now - c)) -lt 60 ]; then [ "${found:-0}" = 1 ]; return; fi
   fi
   mkdir -p "$FACED" 2>/dev/null
+  # (1) age / face verification — the client writes this wall to its own log
   hit=$(root "f=\$(ls -t /data/data/$pkg/files/appData/logs/*.log /data/data/$pkg/files/appData/logs/*.txt 2>/dev/null | head -1); [ -n \"\$f\" ] && [ \"\$(stat -c %Y \"\$f\" 2>/dev/null || echo 0)\" -ge $since ] && grep -iE '$FACE_RE' \"\$f\" 2>/dev/null | tail -n 4" 2>/dev/null)
+  # (2) the "Akun terkunci" account lock — a WebView dialog the log never records, so read it off the SCREEN. Filtered to
+  # THIS clone's window by package= so another visible clone's lock is never misattributed. Only when the log check missed,
+  # and the 60s result cache above means this heavy uiautomator dump runs at most once a minute per stuck clone.
+  if [ -z "$hit" ]; then
+    hit=$(ui_dump 2>/dev/null | tr '>' '\n' | grep -i "package=\"$pkg\"" | grep -oiE 'text="[^"]*"' | grep -iE "$LOCK_RE" | head -2)
+  fi
   if [ -z "$hit" ]; then printf '%s 0 %s\n' "$now" "$since" > "$f" 2>/dev/null; return 1; fi
   printf '%s 1 %s\n' "$now" "$since" > "$f" 2>/dev/null
   local ev; ev=$(printf '%s' "$hit" | tr -d '\r' | sed -E 's/\.ROBLOSECURITY[^ ;]*/.ROBLOSECURITY=<hidden>/g; s/[A-Za-z0-9_+\/=.-]{40,}/<long>/g' | cut -c1-220)
