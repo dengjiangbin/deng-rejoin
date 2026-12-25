@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-54"
-AGENT_LABEL="v1.3.4"
+AGENT_VERSION="2026.12.25-55"
+AGENT_LABEL="v1.3.5"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1905,6 +1905,17 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # After an agent update, give Auto private server one fresh try per version: clear the "no free PS → public"
                # block an earlier bad join link set, so this version's link logic is retried instead of staying on public.
                [ "$(cat "$BASE/.psreset.ver" 2>/dev/null)" = "$AGENT_VERSION" ] || { printf '%s' "$AGENT_VERSION" > "$BASE/.psreset.ver" 2>/dev/null; rm -f "$PS_CACHE"/* 2>/dev/null; }   # also drops stale cached links so a fresh one is minted
+               # Auto-PS sweep: a clone that was ALREADY signed in skips the sign-in join (the only path that applies Auto-PS),
+               # so it sits in a public server. After Start, move each running clone into its OWN private server. want_url mints
+               # /returns its per-clone link and logs the vip-server + share-link API result; we only rejoin when a real
+               # private-server link came back, so a clone that can't get one keeps farming in public (never flapped). Once per Start.
+               [ "$(cfg_num AUTOPS 0)" = 1 ] && ( sleep 75
+                 for ap in "${APPS[@]}"; do is_clone "$ap" || continue; [ -f "$HOLDD/$ap" ] && continue
+                   root "pidof '$ap'" >/dev/null 2>&1 || continue
+                   apu=$(want_url "$ap" 2>/dev/null)
+                   case "$apu" in *navigation/share_links*|*privateServerLinkCode*) flog "auto-ps sweep: ${ap##*.} -> own private server"; rejoin_one "$ap" "$apu" >/dev/null 2>&1;; esac
+                   sleep 10
+                 done ) >/dev/null 2>&1 &
                optimize_device   # free RAM/CPU for the clones (animations off + kill cached background apps) on every Start
                start_busy && start_cut   # a Start already opening clones in the background: cut it, this press starts fresh
                # A Start that closes everything (a restart, or the Termux Start when the monitor is off) is a fresh start:
