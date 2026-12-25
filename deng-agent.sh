@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-41"
-AGENT_LABEL="v1.2.1"
+AGENT_VERSION="2026.12.25-42"
+AGENT_LABEL="v1.2.2"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1710,35 +1710,54 @@ grid_xywh(){ local p="$1" f="/data/data/$1/shared_prefs/${1}_preferences.xml" L 
   B=$(root "grep -oE 'bottom\" value=\"[0-9]+' '$f' 2>/dev/null | grep -oE '[0-9]+' | head -1" 2>/dev/null)
   [[ "$L" =~ ^[0-9]+$ ]] && [[ "$T" =~ ^[0-9]+$ ]] && [[ "$R" =~ ^[0-9]+$ ]] && [[ "$B" =~ ^[0-9]+$ ]] && printf '%s %s %s %s' "$L" "$T" "$R" "$B"; }
 # Put one already-running clone into a freeform window at its grid rect. Safe to run backgrounded; never relaunches the clone.
-float_place(){ local p="$1" i tid rect sz; allowed "$p" || return 1
-  flog "${p##*.}: start — Floating is ON, placing this clone in an OS freeform window"
+# Tile for one clone when the grid left no rect in prefs (the A12 case): screen WxH, this clone's fixed slot (idx of n) →
+# "L T R B". Column-major grid, cols from COLS (0 = auto by count), so each clone always lands in the same place.
+float_tile(){ local idx="$1" n="$2" w="$3" h="$4" cols rows col row tw th
+  [[ "$idx" =~ ^[0-9]+$ ]] && [[ "$n" =~ ^[0-9]+$ ]] && [[ "$w" =~ ^[0-9]+$ ]] && [[ "$h" =~ ^[0-9]+$ ]] || return 1
+  [ "$n" -ge 1 ] || return 1
+  cols=$(cfg_num COLS 0); [ "$cols" -ge 1 ] 2>/dev/null || { if [ "$n" -le 1 ]; then cols=1; elif [ "$n" -le 4 ]; then cols=2; else cols=3; fi; }
+  [ "$cols" -le "$n" ] || cols="$n"
+  rows=$(( (n + cols - 1) / cols )); col=$(( idx % cols )); row=$(( idx / cols )); tw=$(( w / cols )); th=$(( h / rows ))
+  printf '%s %s %s %s' "$(( col*tw ))" "$(( row*th ))" "$(( col*tw + tw ))" "$(( row*th + th ))"; }
+float_place(){ local p="$1" idx="${2:-0}" n="${3:-1}" i tid rect sz w h bounds; allowed "$p" || return 1
+  flog "${p##*.}: start — Floating is ON (slot ${idx} of ${n})"
   root "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1; true" >/dev/null 2>&1
   flog "${p##*.}: freeform globals set (enable_freeform_support=1, force_resizable_activities=1)"
-  sz=$(root 'wm size' 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | tail -1); flog "${p##*.}: screen ${sz:-unknown}"
-  # the grid's own math writes the rect to the clone's prefs; refresh it (harmless on a running clone) then read it back
+  sz=$(root 'wm size' 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${sz%x*}; h=${sz#*x}; flog "${p##*.}: screen ${sz:-unknown}"
+  # prefer the grid's own rect, but on A12 the prefs are usually absent — then compute a tile from the screen and this slot
   [ -f "$HOME/code616.sh" ] && { timeout 20 bash "$HOME/code616.sh" --grid-slot "$p" </dev/null >/dev/null 2>&1 || true; }
-  rect=$(grid_xywh "$p"); flog "${p##*.}: grid rect = ${rect:-<none in prefs — will float at the OS default spot>}"
+  rect=$(grid_xywh "$p")
+  if [ -n "$rect" ]; then flog "${p##*.}: using grid rect [$rect]"
+  elif [[ "$w" =~ ^[0-9]+$ ]] && [[ "$h" =~ ^[0-9]+$ ]]; then rect=$(float_tile "$idx" "$n" "$w" "$h"); flog "${p##*.}: no grid prefs → computed tile [$rect] (${n} clones across ${w}x${h})"
+  else flog "${p##*.}: no grid rect and no screen size — cannot position"; fi
   for i in $(seq 1 20); do root "pidof '$p'" >/dev/null 2>&1 && { tid=$(freeform_taskid "$p"); [ -n "$tid" ] && break; }; sleep 1; done
   if [ -z "$tid" ]; then flog "${p##*.}: FAILED — no running task id after 20s (clone not up, crashed, or dumpsys format differs on this ROM)"; return 1; fi
   flog "${p##*.}: task id = $tid"
-  if root "am task $tid resize 5" >/dev/null 2>&1; then flog "${p##*.}: task $tid set to freeform mode (am task resize-mode 5)"
-  else flog "${p##*.}: note — 'am task resize-mode 5' not accepted on this ROM (relying on the freeform globals)"; fi
   if [ -n "$rect" ]; then
-    if root "am task $tid resize $rect" >/dev/null 2>&1; then flog "${p##*.}: placed at [$rect] via 'am task $tid resize'"
-    elif root "wm task-resize $tid $rect" >/dev/null 2>&1; then flog "${p##*.}: placed at [$rect] via 'wm task-resize' (am resize failed)"
-    else flog "${p##*.}: WARNING — both 'am task resize' and 'wm task-resize' failed for [$rect]; left in freeform at its default spot"; fi
+    if root "am task $tid resize $rect" >/dev/null 2>&1; then flog "${p##*.}: am task $tid resize [$rect] — ok"
+    elif root "wm task-resize $tid $rect" >/dev/null 2>&1; then flog "${p##*.}: wm task-resize [$rect] — ok (am resize failed)"
+    else flog "${p##*.}: WARNING — resize to [$rect] failed on this ROM (am task + wm task-resize both refused)"; fi
+    # raise the clone's window so it's actually on screen (not hidden behind Termux / the launcher)
+    root "am task $tid move-to-front" >/dev/null 2>&1; flog "${p##*.}: raised window to front (am task move-to-front)"
+    # read back where it actually landed, so a test shows if the resize took
+    bounds=$(root "dumpsys activity activities 2>/dev/null | grep -A6 -iE '#$tid |taskId=$tid' | grep -oiE 'bounds=\[[0-9,-]+\]\[[0-9,-]+\]|Bounds=Rect\([^)]*\)' | head -1" 2>/dev/null)
+    flog "${p##*.}: window bounds now = ${bounds:-<could not read back>}"
   fi
   flog "${p##*.}: done"; }
 # Watcher: once per clone launch, float every running clone when FLOAT is on. Tracks the pid so a clone is floated once and a
 # window the member moved by hand is left alone; clears the marks (and does nothing) when Floating is off.
-float_sync(){ local st="$1" p pid last
+float_sync(){ local st="$1" p pid last idx n; declare -a all
   if ! float_on; then [ -d "$FLOATED" ] && rm -f "$FLOATED"/* 2>/dev/null; return 0; fi
   mkdir -p "$FLOATED"
-  while IFS= read -r p; do [ -n "$p" ] || continue
+  # stable tiling order: every clone DENG runs (pk.all), so a clone always lands in the SAME tile no matter how many are up
+  mapfile -t all < <(jq -r '(.pk.all // [])[]?' <<<"$st" 2>/dev/null)
+  [ "${#all[@]}" -ge 1 ] || mapfile -t all < <(jq -r '.list[]?|select(.running==true)|.pkg' <<<"$st" 2>/dev/null)
+  n=${#all[@]}; [ "$n" -ge 1 ] || return 0
+  for idx in "${!all[@]}"; do p="${all[$idx]}"
     pid=$(root "pidof '$p'" 2>/dev/null | cut -d' ' -f1); [ -n "$pid" ] || { rm -f "$FLOATED/$p" 2>/dev/null; continue; }
     last=$(cat "$FLOATED/$p" 2>/dev/null); [ "$last" = "$pid" ] && continue   # already floated this launch
-    printf '%s' "$pid" > "$FLOATED/$p"; ( float_place "$p" ) >/dev/null 2>&1 &
-  done < <(jq -r '.list[]? | select(.running==true) | .pkg' <<<"$st" 2>/dev/null)
+    printf '%s' "$pid" > "$FLOATED/$p"; ( float_place "$p" "$idx" "$n" ) >/dev/null 2>&1 &
+  done
 }
 
 run_command(){ # action payload_json  -> echoes result, returns 0/1
