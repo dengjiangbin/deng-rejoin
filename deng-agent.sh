@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.25-34"
-AGENT_LABEL="v1.1.4"
+AGENT_VERSION="2026.12.25-35"
+AGENT_LABEL="v1.1.5"
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1350,7 +1350,9 @@ cookie_restore(){
   local who uid uname
   who=$(curl -sS -m 20 -H "Cookie: .ROBLOSECURITY=$ck" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
   uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null)
-  [ -n "$uid" ] || { echo "${pkg##*.}: ✗ cookie is expired/invalid ($(jq -r '.errors[0].message // "no auth"' <<<"$who" 2>/dev/null)) — refresh this account in the bank"; return 1; }
+  # return 2 (not 1) so the caller knows Roblox itself rejected the cookie — a true dead signal (logged out / expired /
+  # flagged), distinct from an agent-side hiccup. The auto-sign-in loop uses this to mark the bank account Dead.
+  [ -n "$uid" ] || { echo "${pkg##*.}: ✗ cookie is expired/invalid ($(jq -r '.errors[0].message // "no auth"' <<<"$who" 2>/dev/null)) — Roblox says this account is signed out"; return 2; }
   echo "${pkg##*.}: cookie valid → @$uname ($uid); seeding…"
   root "am force-stop $(fsu "$pkg")'$pkg'" >/dev/null 2>&1; sleep 1       # so it reads the seed fresh on next launch
   local dd="/data/data/$pkg" pf="/data/data/$pkg/shared_prefs/WebViewCookieHandlerNativeStorage.xml" now owner wrote
@@ -1637,7 +1639,11 @@ cookie_restore_auto(){
       # inject once per clone even if we try several accounts. Set INJECT=0 to turn auto-inject off; Test door still works.
       [ "$injected" = 1 ] || { [ "$(cfg_num INJECT 1)" = 1 ] && { door_injected "$p" || { echo "${p##*.}: building injected clone (first time, a few min)…"; door_inject "$p" >/dev/null 2>&1; }; }; injected=1; }
       if cookie_restore "$p" "$ck"; then used="$used$j "; ok=$((ok+1)); got=1; break
-      else used="$used$j "; echo "${p##*.}: account #$cid didn't take — trying the next account"; fi
+      else local rc=$?; used="$used$j "
+        if [ "$rc" = 2 ]; then api POST /api/device/cookie-dead "$(jq -nc --argjson id "$cid" '{id:$id}')" >/dev/null 2>&1
+          echo "${p##*.}: account #$cid is signed out — marked Dead in the bank, trying the next account"
+        else echo "${p##*.}: account #$cid didn't take — trying the next account"; fi
+      fi
     done
     [ "$got" = 1 ] || echo "${p##*.}: no working account left in the bank (refresh a cookie in the bank)"
   done
@@ -2385,7 +2391,9 @@ cookie_refresh(){
   local fail; fail(){ api POST /api/device/cookie-refreshed "$(jq -nc --argjson id "$cid" '{id:$id,ok:false}')"; }
   # 1) CSRF, 2) mint an authentication ticket, 3) redeem it -> Roblox returns a fresh cookie in Set-Cookie
   local csrf; csrf=$(curl -sS -m 15 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H 'Content-Type: application/json' 'https://auth.roblox.com/v1/authentication-ticket/' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="x-csrf-token"{print $2}')
-  [ -n "$csrf" ] || { fail; echo 'refresh: no csrf (cookie dead/flagged)'; return 1; }
+  # No CSRF token at all = Roblox won't authenticate this cookie for any action: it's dead/flagged (e.g. the account was
+  # logged out). Mark it Dead in the bank so the badge tells the truth, instead of leaving it looking Alive.
+  [ -n "$csrf" ] || { api POST /api/device/cookie-dead "$(jq -nc --argjson id "$cid" '{id:$id}')"; echo 'refresh: no csrf (cookie dead/flagged) — marked Dead'; return 1; }
   local tk; tk=$(curl -sS -m 20 -o /dev/null -D - -X POST -H "Cookie: .ROBLOSECURITY=$ck" -H "x-csrf-token: $csrf" -H 'Referer: https://www.roblox.com/' 'https://auth.roblox.com/v1/authentication-ticket/' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower($1)=="rbx-authentication-ticket"{print $2}')
   [ -n "$tk" ] || { fail; echo 'refresh: no ticket'; return 1; }
   local hdrs newck; hdrs=$(curl -sS -m 20 -D - -o /dev/null -X POST -H 'RBXAuthenticationNegotiation: 1' -H 'Content-Type: application/json' -d "{\"authenticationTicket\":\"$tk\"}" 'https://auth.roblox.com/v1/authentication-ticket/redeem' 2>/dev/null | tr -d '\r')
