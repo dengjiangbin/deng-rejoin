@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-71"
-AGENT_LABEL="v1.4.9"
+AGENT_VERSION="2026.12.27-1"
+AGENT_LABEL="v1.5.0"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -520,7 +520,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="${SD_NAME:-Delta}"; exr=delta;; arceus) exn="${ARX_NAME:-Arceus X}";; esac
     nolua "$pkg" && exn='Roblox'   # the plain Roblox app: watched by its app only   # name on the sticker (the real executor); shared Delta reports as delta
     hl+="$pkg $bst $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)')','
+    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" --argjson own "$([ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $own then {own:true} else {} end) + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)')','
   done <<< "$raw"
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
@@ -746,12 +746,12 @@ raise_others(){ local p list=''; for p in "${APPS[@]}"; do [ "$p" = "${1:-}" ] &
 # read it, and --hb-sync (right after) then drops code616_hb.lua in place for run #1. Only creates what's missing.
 exec_prep_one(){
   local p="${1:-}" t st base; [ -n "$p" ] || return 0; nolua "$p" && return 0
-  t=$(exec_fingerprint "$p" 2>/dev/null); [ -n "$t" ] || return 0
-  st=$(exec_storage "$p" 2>/dev/null); case "$st" in sep:*) base="/storage/emulated/0/${st#sep:}";; *) base="/storage/emulated/0";; esac
-  case "$t" in
-    arceus) root "[ -e '$base/Arceus X' ] || mkdir -p '$base/Arceus X/Autoexec'" >/dev/null 2>&1 ;;   # shared /sdcard/Arceus X, or isolated /sdcard/<name>/Arceus X
-    delta)  root "[ -e '$EXT_ROOT/$p/files/gloop/external/Autoexecute' ] || mkdir -p '$EXT_ROOT/$p/files/gloop/external/Autoexecute'" >/dev/null 2>&1 ;;
-  esac
+  t=$(exec_fingerprint "$p" 2>/dev/null)
+  if [ "$t" = arceus ]; then st=$(exec_storage "$p" 2>/dev/null)
+    case "$st" in
+      sep:*) base="/storage/emulated/0/${st#sep:}"; root "[ -e '$base/Arceus X' ] || mkdir -p '$base/Arceus X/Autoexec'" >/dev/null 2>&1 ;;
+      shared) root "ls -d '/storage/emulated/0/Arceus X' /storage/emulated/0/*/'Arceus X' 2>/dev/null | grep -q . || mkdir -p '/storage/emulated/0/Arceus X/Autoexec'" >/dev/null 2>&1 ;;
+    esac; fi
   door_grant "$p"   # every clone needs All Files Access for its executor to reach /sdcard; grant it each launch (idempotent)
 }
 hb_install(){ [ -f "$TOOL" ] || return 0
@@ -783,7 +783,7 @@ want_target(){ local t; t=$(pkg_target "$1"); [ -n "$t" ] && printf '%s' "$t" ||
 # free private server on the game it's set to and farm there alone. 1 package = 1 private server, cached & reused.
 PS_CACHE="${C616_CFG%/*}/ps_cache"
 pslog(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/.pslast"; }
-ps_clone_cookie(){ local pkg="$1" T="/data/data/$pkg/app_webview/Default/Cookies" me W v SQ
+ps_clone_cookie(){ local pkg="$1"; local T="/data/data/$pkg/app_webview/Default/Cookies" me W v SQ
   SQ=$(command -v sqlite3 2>/dev/null); [ -n "$SQ" ] || return 1
   root "[ -e '$T' ]" 2>/dev/null || return 1
   me=$(id -u); W="$HOME/.pswork.db"; rm -f "$W" "$W-wal" "$W-journal" "$W-shm" 2>/dev/null
@@ -954,48 +954,52 @@ user_of(){ local u="${RBX[$1]:-}"; [ -n "$u" ] || u=$(awk -v p="$1" '$1==p{print
 #      placeholder; left all-slashes = sandbox OFF = SHARED /sdcard; patched with a name = isolated to /sdcard/<name>,
 #      and that name is the real base the clone sees. So we know the exact executor folder path before the clone runs.
 # Both cached per package (cleared when door_inject reinstalls). Heavy once (reads the APK), then cached.
-exec_probe(){
-  local pkg="$1" ef="$BASE/exec/$pkg.type" sf="$BASE/exec/$pkg.store" ap dump t run name
-  mkdir -p "$BASE/exec" 2>/dev/null
-  ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1); [ -n "$ap" ] || return 1
-  root "cp '$ap' '$BASE/exec/_t.apk' 2>/dev/null; chmod 644 '$BASE/exec/_t.apk' 2>/dev/null; true" >/dev/null 2>&1
-  [ -s "$BASE/exec/_t.apk" ] || return 1
-  dump="$BASE/exec/_t.str"; unzip -p "$BASE/exec/_t.apk" 'classes*.dex' 2>/dev/null | strings -a > "$dump" 2>/dev/null
-  if unzip -l "$BASE/exec/_t.apk" 2>/dev/null | grep -qiE 'lib/.*/libhydrogen\.so'; then t=delta
-  elif grep -qaE 'ArceusX|ArceusOverlay|getArceusFolder' "$dump"; then t=arceus
-  elif grep -qaE 'Hydrogen|DeltaExecutor|deltaexploits' "$dump"; then t=delta
-  else t=''; fi
-  run=$(grep -oaE '/{30,}[A-Za-z0-9_. -]*' "$dump" 2>/dev/null | head -1); name=$(printf '%s' "$run" | sed 's#^/*##')
-  rm -f "$BASE/exec/_t.apk" "$dump"
-  printf '%s' "$t" > "$ef"
-  if [ -n "$name" ]; then printf 'sep:%s' "$name" > "$sf"; else printf 'shared' > "$sf"; fi
-  return 0
+# Results are kept per installed APK (its path changes with every install, so a new download is read again). Before v1.5.0
+# they were saved under the wrong name and never found: every check read the whole APK again and then fell back to folders.
+exec_apk(){ local a; a=$(root "ls -d /data/app/$1-*/base.apk /data/app/*/$1-*/base.apk 2>/dev/null | head -1" 2>/dev/null)
+  [ -n "$a" ] || a=$(root "pm path '$1'" 2>/dev/null | sed -n 's/^package://p' | head -1); printf '%s' "$a"; }
+exec_probe(){ # <pkg> <apk path>: writes "type|store|apk path"; type is empty for an app without a known executor
+  local pkg="$1" ap="$2" f t='' run name='' store=shared tmp='' marks
+  mkdir -p "$BASE/exec" 2>/dev/null; f=$ap
+  if [ ! -r "$f" ]; then tmp="$BASE/exec/t.$BASHPID.apk"; f=$tmp
+    root "cp '$ap' '$tmp' 2>/dev/null; chmod 644 '$tmp' 2>/dev/null; true" >/dev/null 2>&1; fi
+  unzip -l "$f" >/dev/null 2>&1 || { [ -z "$tmp" ] || rm -f "$tmp"; return 1; }   # not readable now: nothing is remembered
+  marks=$(unzip -p "$f" 'classes*.dex' 2>/dev/null | LC_ALL=C grep -aoE 'ArceusX|ArceusOverlay|getArceusFolder|Hydrogen|DeltaExecutor|deltaexploits|/{30,}[A-Za-z0-9_. -]*' | LC_ALL=C sort -u)
+  if unzip -l "$f" 2>/dev/null | grep -qiE 'lib/.*/libhydrogen\.so'; then t=delta
+  elif grep -qE 'ArceusX|ArceusOverlay|getArceusFolder' <<<"$marks"; then t=arceus
+  elif grep -qE 'Hydrogen|DeltaExecutor|deltaexploits' <<<"$marks"; then t=delta; fi
+  while IFS= read -r run; do [ ${#run} = 50 ] || continue; name=${run##*/}; [[ "$name" =~ ^[A-Za-z0-9_.-]{2,20}$ ]] && { store="sep:$name"; break; }; done < <(grep '^/' <<<"$marks")
+  [ -z "$tmp" ] || rm -f "$tmp"
+  printf '%s|%s|%s\n' "$t" "$store" "$ap" > "$BASE/exec/$pkg.v2.$BASHPID" && mv -f "$BASE/exec/$pkg.v2.$BASHPID" "$BASE/exec/$pkg.v2"
 }
-exec_fingerprint(){ local ef="$BASE/exec/$1.type"; [ -s "$ef" ] || exec_probe "$1" >/dev/null 2>&1; cat "$ef" 2>/dev/null; }
-exec_storage(){ local sf="$BASE/exec/$1.store"; [ -s "$sf" ] || exec_probe "$1" >/dev/null 2>&1; cat "$sf" 2>/dev/null; }
-exec_map(){ local p e u raw pairs='' s h='' need='' t st; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx; resolve_sd
-  # Executor TYPE and SHARED/SEPARATE now come from the APK (reliable, known before any folder exists), not folder scanning.
-  #   arceus → arceus ; delta + shared storage → sdelta (shared /sdcard/Delta) ; delta + isolated storage → delta (per-clone).
-  # The folder scan is kept ONLY as a safety net for a clone whose APK can't be read. (Folders are still read elsewhere for
-  # the LIVE facts — heartbeat, which account, in-game — which the APK can't give.)
+exec_read(){ local pkg="$1" ap t st old=''; ap=$(exec_apk "$pkg"); [ -n "$ap" ] || return 1
+  IFS='|' read -r t st old 2>/dev/null < "$BASE/exec/$pkg.v2"; [ "${old:-}" = "$ap" ] || exec_probe "$pkg" "$ap" || return 1
+  cat "$BASE/exec/$pkg.v2" 2>/dev/null; }
+exec_fingerprint(){ exec_read "$1" 2>/dev/null | cut -d'|' -f1; }
+exec_storage(){ exec_read "$1" 2>/dev/null | cut -d'|' -f2; }
+exec_map(){ local p e s u raw pairs='' h='' need='' t; EXE=(); [ ${#APPS[@]} -gt 0 ] || return 0; resolve_sx; resolve_sd
+  # The executor TYPE comes from the installed APK, never from folders another clone may have made. Folders and heartbeats
+  # only answer what the APK cannot: whether a Delta clone uses its own folder or the shared /sdcard/Delta. An app without a
+  # known executor inside, or one that cannot be read, keeps the heartbeat / folder answer.
+  local -A TY=()
   for p in "${APPS[@]}"; do
     nolua "$p" && { EXE[$p]=''; continue; }
-    t=$(exec_fingerprint "$p" 2>/dev/null)
-    case "$t" in
-      arceus) EXE[$p]=arceus ;;
-      delta)  st=$(exec_storage "$p" 2>/dev/null); case "$st" in shared) EXE[$p]=sdelta ;; *) EXE[$p]=delta ;; esac ;;
-      *)      EXE[$p]=''; need+="$p " ;;   # APK unreadable → hand this one to the folder-scan safety net below
-    esac
+    t=$(exec_fingerprint "$p"); TY[$p]=$t
+    case "$t" in arceus) EXE[$p]=arceus ;; delta) EXE[$p]=delta; need+="$p " ;; *) EXE[$p]=''; need+="$p " ;; esac
   done
   if [ -n "$need" ]; then
     for p in "${APPS[@]}"; do u=$(user_of "$p"); [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] || u=-; pairs+="$p:$u "; done
     raw=$(root "SD='$SD_DIR'; SDON=$SD_ON; AX='${ARX_LIST:-$ARX_DIR}'; EXT='$EXT_ROOT'; PAIRS='$pairs'; REM='$(exe_rem)'; $EXEC_RS" 2>/dev/null)
-    while read -r p e s; do [ -n "$p" ] || continue; [[ " $need " == *" $p "* ]] || continue; nolua "$p" && continue; EXE[$p]=$e; [ "$s" = h ] && h+="$p:$e "; done <<< "$raw"
+    while read -r p e s; do [ -n "$p" ] || continue; [[ " $need " == *" $p "* ]] || continue; nolua "$p" && continue
+      if [ "${TY[$p]}" = delta ]; then [ "$e" != arceus ] || { e=delta; [ "$SD_ON" = 1 ] && ! root "ls -A '$EXT_ROOT/$p/files/gloop/external' 2>/dev/null | grep -q ." >/dev/null 2>&1 && e=sdelta; s=g; }; fi
+      EXE[$p]=$e; [ "$s" = h ] && h+="$p:$e "; done <<< "$raw"
     exe_rem_save $h
   fi; }
 script_dirs(){ # prints every script folder: one per own-folder Delta clone, the shared Delta folder once, the shared Arceus X folder once
   exec_map
   local p ext dir owner arx=0 sdl=0
+  # a freshly downloaded Arceus X clone has no folder yet: make it now, so its scripts are there before the first start
+  if [ "$ARX_N" = 0 ]; then for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = arceus ] && { exec_prep_one "$p"; arx=1; }; done; [ $arx = 0 ] || resolve_sx; arx=0; fi
   for p in "${APPS[@]}"; do
     case "${EXE[$p]:-}" in sdelta) sdl=1; continue;; arceus) arx=1; continue;; delta) ;; *) continue;; esac
     ext="$EXT_ROOT/$p/files/gloop/external"; dir="$ext/Autoexecute"
@@ -1434,7 +1438,7 @@ cr_xmlesc(){ printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\
 #   webview cookie-DB rows — the Door's in-app CookieManager.setCookie (root can't write the DB, so a row = the Door ran ok)
 #   coreinit ck + app auth log — was the Door even handed a cookie, and what did Roblox's auth layer say
 signin_autopsy(){
-  local pkg="$1" dd="/data/data/$pkg"
+  local pkg="$1"; local dd="/data/data/$pkg"
   echo "${pkg##*.}: — sign-in autopsy —"
   local as="$dd/files/appData/LocalStorage/appStorage.json" asz keys un
   asz=$(root "stat -c %s '$as' 2>/dev/null" 2>/dev/null)
@@ -1747,7 +1751,7 @@ door_build(){
   # it did not install and the old one is already removed: put the original back, so the clone is never lost
   if ! grep -q '^Success' <<<"$out" && ! root "pm path '$pkg'" 2>/dev/null | grep -q '^package:' && [ -s "$D/orig/$pkg.apk" ]; then
     root "cp '$D/orig/$pkg.apk' '$t' && chmod 644 '$t' && pm install -d -g '$t' 2>&1; rm -f '$t'" 2>&1 | grep -q '^Success' && dlog "${pkg##*.}: original apk put back" || dlog "${pkg##*.}: the original apk did not install either"; fi
-  if grep -q '^Success' <<<"$out"; then step_prep "$pkg" ''; rm -f "$BASE/exec/$pkg.type" "$BASE/exec/$pkg.store" 2>/dev/null; DOORJ_T[$pkg]=0
+  if grep -q '^Success' <<<"$out"; then step_prep "$pkg" ''; rm -f "$BASE/exec/$pkg".* 2>/dev/null; DOORJ_T[$pkg]=0
     mkdir -p "$BASE/door/inj"; root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1 > "$BASE/door/inj/$pkg"   # mark injected (path self-invalidates on reinstall)
     printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$pkg.rev"   # stamp the injector rev this door was built at (for stale-rebuild on Start)
     door_grant "$pkg"; dlog "${pkg##*.}: ✓ injected clone installed (+ all-files access granted)"; echo injected; return 0; fi
@@ -2628,7 +2632,7 @@ logx(){ printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >&2; }
 # Read the clone's OWN quick-login code from its on-disk log files (the screen is a GL surface uiautomator can't read).
 # When the Roblox client requests a cross-device code it talks to auth-token-service; the code can surface in its logs.
 # Returns the newest code-looking token, and (via qcode_dump) leaves raw candidates in .quicklast for diagnosis.
-clone_qcode(){ local pkg="$1" d="/data/data/$pkg/files/appData/logs" files raw
+clone_qcode(){ local pkg="$1"; local d="/data/data/$pkg/files/appData/logs" files raw
   files=$(root "ls -t $d/*.log $d/*.txt 2>/dev/null | head -6" 2>/dev/null); [ -n "$files" ] || return 0
   raw=$(root "grep -rhoE '\"code\"[[:space:]]*:[[:space:]]*\"[A-Za-z0-9]{5,8}\"|auth-token-service[^ ]*|login/(create|enterCode|status)[^ ]*' $files 2>/dev/null | tail -60" 2>/dev/null)
   QCODE_RAW=$(printf '%s' "$raw" | tr -d '\r' | tail -8)
