@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.27-5"
-AGENT_LABEL="v1.5.4"
+AGENT_VERSION="2026.12.27-6"
+AGENT_LABEL="v1.5.5"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -524,10 +524,16 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
   done <<< "$raw"
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
-    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" --arg keyage "$(key_age)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips} + (if $keyage != "" then {keyage:($keyage|tonumber)} else {} end)'
+    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" --argjson rjs "$(rjs_json)" --arg keyage "$(key_age)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips,rjs:$rjs} + (if $keyage != "" then {keyage:($keyage|tonumber)} else {} end)'
 }
 # Safety-net stops written by the monitor (~/.code616/trip/*.json): sent with every heartbeat for 2 hours, the website
 # tells the owner once (it remembers which ones it has seen).
+# every rejoin of the last hour, for "Rejoins today": the monitor's own list (~/.code616/rjlog/<pkg>: time|why) and the ones
+# asked for with the website's Rejoin button. The website keeps each (clone, time) once.
+rj_note(){ local f="$BASE/.rjman"; { [ -f "$f" ] && awk -v t=$(( $(date +%s) - 3600 )) '$2>=t' "$f"; printf '%s %s\n' "$1" "$(date +%s)"; } > "$f.$BASHPID" 2>/dev/null && mv -f "$f.$BASHPID" "$f" 2>/dev/null; true; }
+rjs_json(){ local t=$(( $(date +%s) - 3600 )) f
+  { for f in "${C616_CFG%/*}"/rjlog/*; do case "$f" in *.tmp|*'*') continue;; esac; [ -f "$f" ] && awk -F'|' -v p="${f##*/}" '{print p, $1}' "$f"; done; [ -f "$BASE/.rjman" ] && cat "$BASE/.rjman"; } 2>/dev/null \
+    | awk -v t="$t" 'NF==2 && $1 ~ /^[A-Za-z0-9._]+$/ && $2 ~ /^[0-9]+$/ && $2>=t {printf "%s[\"%s\",%s]", (n++?",":"["), $1, $2; if (n>=200) exit} END{print (n?"]":"[]")}'; }
 trips_json(){ local d="${C616_CFG%/*}/trip" f out='' now; now=$(date +%s); [ -d "$d" ] || { echo '[]'; return; }
   for f in "$d"/*.json; do [ -f "$f" ] || continue
     if [ $((now - $(stat -c %Y "$f" 2>/dev/null || echo 0))) -gt 7200 ]; then rm -f "$f"; continue; fi
@@ -2161,7 +2167,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     rejoin_all) ( door_bake 2>&1 | while IFS= read -r l; do printf '[%s]   bake: %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done ) >> "$BASE/agent.log" 2>&1 &   # auto-bake non-baked packages, background
                 DELAY=$(clone_delay); local n=0
                local o=0; for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; url=$(want_url "$p")
-                 if [ -n "$url" ]; then rejoin_one "$p" "$url" || ok=0; n=$((n+1))
+                 if [ -n "$url" ]; then rejoin_one "$p" "$url" && rj_note "$p" || ok=0; n=$((n+1))
                  else root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; sleep 1; open_one "$p" && o=$((o+1)); fi; sleep "$DELAY"; done
                [ $((n+o)) -gt 0 ] || { echo 'failed'; return 1; }
                [ "$o" -gt 0 ] && { echo "rejoined $n, opened $o (no private link set)"; return 0; }; echo "rejoined $n";;
@@ -2192,7 +2198,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     rejoin_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"
                # no private link on this phone: still bring the clone back (opened normally) and say why it is not in the server
                if [ -z "$url" ]; then root "am force-stop $(fsu "$pkg")'$pkg'" >/dev/null 2>&1; sleep 1; open_one "$pkg" && { echo "opened $pkg (no private link set)"; return 0; }; echo 'failed'; return 1; fi
-               rj_mark "$pkg"; rejoin_one "$pkg" "$url" && echo "rejoined $pkg" || { echo 'failed'; return 1; };;
+               rj_mark "$pkg"; rejoin_one "$pkg" "$url" && { rj_note "$pkg"; echo "rejoined $pkg"; } || { echo 'failed'; return 1; };;
     set_clone_auto) echo 'noted';;  # per-clone auto handled by on-phone monitor; acked for now
     push_script) write_script "$(jq -r '.name' <<<"$pl")" "$(jq -r '.body' <<<"$pl")" "$(jq -r '.ex // empty' <<<"$pl")" && echo pushed || { echo 'push failed'; return 1; };;
     remove_script) remove_script "$(jq -r '.name' <<<"$pl")"; echo removed;;
