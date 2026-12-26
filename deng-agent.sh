@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.27-4"
-AGENT_LABEL="v1.5.3"
+AGENT_VERSION="2026.12.27-5"
+AGENT_LABEL="v1.5.4"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1477,13 +1477,15 @@ signin_autopsy(){
   echo "${pkg##*.}: — end autopsy —"
 }
 # Who does Roblox say this cookie is? 0 = alive (WHO = its answer), 2 = Roblox itself said signed out / banned, 4 = no
-# answer (offline, rate limit, Roblox down). Only 2 is dead: a lost connection must never mark a good cookie dead.
+# answer (offline, rate limit, Roblox down), 5 = the account is locked or punished ("User is moderated": facelock, ban) but
+# still signed in: it can come back, so it is never marked dead (dead ones are deleted after a day). Only 2 is dead: a lost connection must never mark a good cookie dead.
 WHO=""
 cookie_who(){ local r code i
   for i in 0 5 15 40; do [ "$i" = 0 ] || sleep "$i"
     r=$(curl -sS -m 20 -w '\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$1" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null)
     code=${r##*$'\n'}; WHO=${r%$'\n'*}
     [ "$code" = 200 ] && jq -e '.id' <<<"$WHO" >/dev/null 2>&1 && return 0
+    [ "$code" = 403 ] && grep -qi moderated <<<"$WHO" && return 5
     case "$code" in 401|403) jq -e '.errors' <<<"$WHO" >/dev/null 2>&1 && return 2;; esac
   done; return 4; }
 # ---- scan a fresh upload fast ----
@@ -1496,6 +1498,7 @@ cookie_scan_one(){ local id="$1" ck="$2" rr code body
   code=${rr##*$'\n'}; body=${rr%$'\n'*}
   if [ "$code" = 200 ] && jq -e '.id' <<<"$body" >/dev/null 2>&1; then
     jq -nc --argjson id "$id" --argjson u "$(jq '.id' <<<"$body")" --arg n "$(jq -r '.name // ""' <<<"$body")" --arg d "$(jq -r '.displayName // ""' <<<"$body")" '{id:$id,ok:true,rb_id:$u,name:$n,display:$d}'
+  elif [ "$code" = 403 ] && grep -qi moderated <<<"$body"; then jq -nc --argjson id "$id" '{id:$id,code:403,dbg:"locked"}'
   elif [ "$code" = 401 ] || [ "$code" = 403 ]; then jq -nc --argjson id "$id" '{id:$id,dead:true}'   # Roblox says signed out
   else jq -nc --argjson id "$id" --argjson c "${code:-0}" '{id:$id,code:$c}'; fi; }   # couldn't verify (throttle/network): kept 'new', retried later
 cookie_scan_run(){ local dir end total=0 nc n id ck
@@ -1526,7 +1529,7 @@ seed_clear(){ root "rm -f '$DATA_ROOT/$1/shared_prefs/coreinit.xml'" >/dev/null 
 # every clone on the phone, picked or not; a file younger than 3 min can belong to a sign-in still under way
 seed_sweep(){ local n; n=$(root "find $DATA_ROOT/*/shared_prefs -maxdepth 1 -name coreinit.xml -mmin +3 2>/dev/null | while IFS= read -r f; do grep -q 'name=\"ck\"' \"\$f\" && rm -f \"\$f\" && echo x; done | wc -l" 2>/dev/null | tr -cd '0-9')
   [ "${n:-0}" -gt 0 ] && say "Removed an old sign-in cookie left in $n clone(s): reopening no longer replaces the account signed in there"; return 0; }
-cookie_restore(){ local rc; allowed "$1" && step_put "$1" cookie "$BASHPID"; cookie_seed "$@"; rc=$?; allowed "$1" && seed_clear "$1"; step_off "$1"; return $rc; }
+cookie_restore(){ local rc; allowed "$1" && step_put "$1" cookie "$BASHPID"; cookie_seed "$@"; rc=$?; [ "$rc" = 0 ] || { rm -f "$ASD/$1" 2>/dev/null; : > "$BASE/.rescan"; }; allowed "$1" && seed_clear "$1"; step_off "$1"; return $rc; }
 cookie_seed(){
   local pkg="$1" ck="$2"
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
@@ -1538,6 +1541,7 @@ cookie_seed(){
   cookie_who "$ck"; local wrc=$?; who="$WHO"
   # 2 = Roblox rejected the cookie (the auto sign-in marks it Dead in the bank), 4 = no answer (nothing is marked)
   [ "$wrc" != 2 ] || { echo "${pkg##*.}: ✗ cookie is expired/invalid ($(jq -r '.errors[0].message // "no auth"' <<<"$who" 2>/dev/null)) — Roblox says this account is signed out"; return 2; }
+  [ "$wrc" != 5 ] || { [[ "${3:-}" =~ ^[0-9]+$ ]] && api POST /api/device/cookie-result "{\"results\":[{\"id\":$3,\"code\":403,\"dbg\":\"locked\"}]}"; echo "${pkg##*.}: this account is locked by Roblox (facelock or ban), trying the next one"; return 3; }
   [ "$wrc" = 0 ] || { echo "${pkg##*.}: Roblox did not answer, cookie not checked"; return 4; }
   uid=$(jq -r '.id // empty' <<<"$who" 2>/dev/null); uname=$(jq -r '.name // empty' <<<"$who" 2>/dev/null)
   # the bank learns which account this is (cookies are only checked here, when one is about to be used); $3 = its id in the
@@ -1547,6 +1551,7 @@ cookie_seed(){
     --arg a "$(curl -sS -m 10 "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=$uid&size=150x150&format=Png&isCircular=false" 2>/dev/null | jq -r '.data[0].imageUrl // empty' 2>/dev/null)" '{results:[{id:$id,ok:true,rb_id:$u,name:$n,display:$d,avatar:$a}]}')"
   [ -n "${4:-}" ] && [[ "$4" == *" ${uname,,} "* ]] && { echo "${pkg##*.}: skipping @$uname (already signed in on another clone)"; return 3; }
   echo "${pkg##*.}: cookie valid → @$uname ($uid); seeding…"
+  mkdir -p "$ASD" 2>/dev/null; printf '%s %s\n' "$uname" "$(date +%s)" > "$ASD/$pkg"; : > "$BASE/.rescan"
   root "am force-stop $(fsu "$pkg")'$pkg'" >/dev/null 2>&1; sleep 1       # so it reads the seed fresh on next launch
   local dd="/data/data/$pkg" pf="/data/data/$pkg/shared_prefs/WebViewCookieHandlerNativeStorage.xml" now owner wrote
   now=$(( $(date +%s) * 1000 ))
@@ -2271,12 +2276,17 @@ scan_key(){
 # The Roblox app keeps the signed-in username in its shared_prefs. Read-only; cookies
 # and tokens are never touched. Empty when no account is signed in.
 declare -A RBX=() PLACE=()
+ASD="$BASE/.asuser"
 scan_users(){ local raw pkg u
   RBX=(); [ ${#APPS[@]} -gt 0 ] || return 0
   raw=$(root "for p in ${APPS[*]}; do d=/data/data/\$p/shared_prefs; [ -d \$d ] || continue
       u=\$(grep -hoE '<string name=\"(username|userName|UserName|user_name|LastUsername|lastLoggedInUsername)\">[^<]{3,20}<' \$d/*.xml 2>/dev/null | head -1 | sed -E 's/.*\">([^<]*)<$/\\1/')
       [ -n \"\$u\" ] && echo \"\$p \$u\"; done" 2>/dev/null)
   while read -r pkg u; do [[ -n "$pkg" && "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] && RBX[$pkg]=$u; done <<< "$raw"
+  # an account is being signed in: Roblox's files still name the old one until the new sign-in is through, so the card shows
+  # the new account from the start (15 min at most, dropped as soon as the app names it itself)
+  local a an at; for a in "$ASD"/*; do [ -f "$a" ] || continue; pkg=${a##*/}; read -r an at < "$a" 2>/dev/null
+    if [[ ! "$an" =~ ^[A-Za-z0-9_]{3,20}$ || ! "$at" =~ ^[0-9]+$ ]] || [ $(( $(date +%s) - at )) -gt 900 ] || [ "${RBX[$pkg]:-}" = "$an" ]; then rm -f "$a"; else RBX[$pkg]=$an; fi; done
   local f="${C616_CFG%/*}/rbx_users"; mkdir -p "${f%/*}"
   { for pkg in "${!RBX[@]}"; do printf '%s %s\n' "$pkg" "${RBX[$pkg]}"; done; } > "$f.$$" && { cmp -s "$f.$$" "$f" && rm -f "$f.$$" || mv -f "$f.$$" "$f"; }
 }
