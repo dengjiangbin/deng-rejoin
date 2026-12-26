@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-69"
+AGENT_VERSION="2026.12.26-70"
 AGENT_LABEL="v1.4.8"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
@@ -1501,7 +1501,15 @@ cookie_scan_tick(){ [ "$(cfg_num AUTOSCAN 1)" = 1 ] || return 0
   [ -f "$BASE/.wbusy" ] && return 0   # a command (e.g. a Start, which also talks to Roblox) is running: don't add load
   local lf="$BASE/.scan.pid" p; p=$(cat "$lf" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && return 0
   ( echo $BASHPID > "$lf"; cookie_scan_run; rm -f "$lf" ) >/dev/null 2>&1 & }
-cookie_restore(){ local rc; allowed "$1" && step_put "$1" cookie "$BASHPID"; cookie_seed "$@"; rc=$?; step_off "$1"; return $rc; }
+# The hook inside an injected clone reads the handed-over cookie (coreinit.xml) at EVERY app start, wipes the clone's cookies
+# and puts that one back. So the file may only live for the one sign-in it was written for: left behind, each reopen threw
+# out the account the member had signed in by hand.
+DATA_ROOT=/data/data
+seed_clear(){ root "rm -f '$DATA_ROOT/$1/shared_prefs/coreinit.xml'" >/dev/null 2>&1; true; }
+# every clone on the phone, picked or not; a file younger than 3 min can belong to a sign-in still under way
+seed_sweep(){ local n; n=$(root "find $DATA_ROOT/*/shared_prefs -maxdepth 1 -name coreinit.xml -mmin +3 2>/dev/null | while IFS= read -r f; do grep -q 'name=\"ck\"' \"\$f\" && rm -f \"\$f\" && echo x; done | wc -l" 2>/dev/null | tr -cd '0-9')
+  [ "${n:-0}" -gt 0 ] && say "Removed an old sign-in cookie left in $n clone(s): reopening no longer replaces the account signed in there"; return 0; }
+cookie_restore(){ local rc; allowed "$1" && step_put "$1" cookie "$BASHPID"; cookie_seed "$@"; rc=$?; allowed "$1" && seed_clear "$1"; step_off "$1"; return $rc; }
 cookie_seed(){
   local pkg="$1" ck="$2"
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
@@ -1558,7 +1566,7 @@ cookie_seed(){
   open_one "$pkg" >/dev/null 2>&1
   local i signed=false
   for i in $(seq 1 12); do sleep 5; SIGNED_T[$pkg]=0; [ "$(clone_signed "$pkg")" = true ] && { signed=true; break; }; done
-  if [ "$signed" = true ]; then step_off "$pkg"   # signed in: from here it is opening and joining like any clone
+  if [ "$signed" = true ]; then seed_clear "$pkg"; step_off "$pkg"   # signed in: from here it is opening and joining like any clone
     echo "${pkg##*.}: ✓ signed in natively — restore works"
     # Last mile of the Lynx goal: it's signed in but sitting at the Roblox lobby. Send it into the configured game now
     # (same deep-link join the monitor uses) so it goes lobby → map instead of idling at home. If no place/server is set,
@@ -3483,7 +3491,7 @@ loop(){
     if [ $((tick % 6)) = 3 ]; then mon_heal; fi
     worker_guard
     if [ $((tick % 6)) = 0 ]; then
-      mon_fresh
+      mon_fresh; seed_sweep
       scan_key; scan_users
       [ -s "$REMOTE" ] && sync_now "$(cat "$REMOTE")"
       scan_scripts
