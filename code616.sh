@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # code616 __C616_PACKED__  (terenkripsi; ubah hanya lewat menu Update)
-CODE616_VERSION="2026.12.26-4"
-CODE616_LABEL="v0.4.9"
+CODE616_VERSION="2026.12.26-5"
+CODE616_LABEL="v0.5.0"
 set -u
 __self=$(readlink -f "$0" 2>/dev/null) || __self="$0"
 __base="${HOME}/.code616"; __rtd="$__base/rt"
@@ -1413,7 +1413,7 @@ VmSN5QcvKIfKDVBLDLCKgwLdhMXNDMey7/E8K8t6d6pLLjOZpfgmALZpb4tLPswXKyy1CP2teTIk
 __C616_DATA__
 __k=''; __z1=''; __z2=''; __z3=''
 if ! head -1 "$__rt" 2>/dev/null | grep -q '^#!/data/data' || ! bash -n "$__rt" 2>/dev/null; then
-  echo 'Gagal membuka code616 (file rusak / tool kurang).'; rm -f "$__rt"; exit 1
+  echo 'Gagal membuka DENG Code (file rusak / tool kurang).'; rm -f "$__rt"; exit 1
 fi
 chmod 700 "$__rt"
 export CODE616_SELF="$__self"
