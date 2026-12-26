@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.27-1"
-AGENT_LABEL="v1.5.0"
+AGENT_VERSION="2026.12.27-2"
+AGENT_LABEL="v1.5.1"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -558,21 +558,34 @@ probe_sys(){
 # A step only counts while the process that wrote it lives, so a killed Start never leaves one behind.
 STEPD="$BASE/step"
 step_put(){ local p="$1"; shift; mkdir -p "$STEPD" && printf '%s\n' "$*" > "$STEPD/.$p.t" && mv -f "$STEPD/.$p.t" "$STEPD/$p"; }
-step_off(){ rm -f "$STEPD/$1"; }
+step_off(){ rm -f "$STEPD/$1" "$STEPD/ps/$1"; }
 # pkg name from to seconds: the next part of preparing a clone. How long each part took is kept, so the % fits this phone.
-step_prep(){ local now k t; now=$(date +%s)
-  if [ -n "${STEP_K:-}" ]; then mkdir -p "$STEPD/t" && printf '%s' $((now - STEP_T)) > "$STEPD/t/$STEP_K"; fi
-  STEP_K="$2"; STEP_T=$now; [ -n "$2" ] || return 0
-  t=$(cat "$STEPD/t/$2" 2>/dev/null); [[ "$t" =~ ^[0-9]+$ ]] || t=$5; [ "$t" -gt 0 ] || t=1
-  step_put "$1" prep "$BASHPID" "$now" "$3" "$4" "$t"; }
+step_prep(){ local now d; now=$(date +%s)
+  # learn how long a steady step took, for a better total next time (NOT "tools": that is a one-time package install,
+  # not a cost every clone pays, so folding it in would make later estimates far too slow)
+  if [ -n "${STEP_K:-}" ] && [ "$STEP_K" != tools ]; then d=$((now - STEP_T)); [ "$d" -ge 0 ] || d=0; [ "$d" -le 120 ] || d=120; mkdir -p "$STEPD/t" && printf '%s' "$d" > "$STEPD/t/$STEP_K"; fi
+  # the first part of a new prepare: remember when it started and how long the whole thing should take, so the % is one
+  # smooth climb across every part (each part still records its own time above, just for the estimate)
+  if [ -z "${STEP_K:-}" ] && [ -n "$2" ]; then local tot=0 x st dd lt
+    for x in tools:6 copy:3 build:14 sign:5 install:6; do st=${x%%:*}; dd=${x#*:}
+      [ "$st" != tools ] && { lt=$(cat "$STEPD/t/$st" 2>/dev/null); [[ "$lt" =~ ^[0-9]+$ ]] && dd=$lt; }; tot=$((tot+dd)); done
+    command -v apksigner >/dev/null 2>&1 && command -v keytool >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || tot=$((tot+90))   # first clone ever: the package install is slow
+    mkdir -p "$STEPD/ps"; printf '%s %s' "$now" "$tot" > "$STEPD/ps/$1"; fi
+  STEP_K="$2"; STEP_T=$now; [ -n "$2" ] || { rm -f "$STEPD/ps/$1" 2>/dev/null; return 0; }
+  step_put "$1" prep "$BASHPID" "$now"; }
+# a smooth, always-moving 1..99% for "Preparing": elapsed vs the expected total, easing toward 99 and never stalling on
+# one number for long (an overrunning step keeps nudging it up instead of freezing it at a band ceiling)
+prep_pct(){ local ps start tot e; ps=$(cat "$STEPD/ps/$1" 2>/dev/null); start=${ps% *}; tot=${ps#* }
+  [[ "$start" =~ ^[0-9]+$ ]] || { echo 1; return; }; [[ "$tot" =~ ^[0-9]+$ ]] && [ "$tot" -gt 0 ] || tot=30
+  e=$(( $(date +%s) - start )); [ "$e" -ge 0 ] || e=0
+  local pct=$(( 1 + 98 * (e * 4) / (e * 4 + tot) )); [ "$pct" -lt 99 ] || pct=99; echo "$pct"; }
 # a clone being prepared is uninstalled for a few seconds: it stays in the list meanwhile
 step_prepping(){ local f k a; for f in "$BASE/step"/com.*; do [ -f "$f" ] || continue; read -r k a _ < "$f" 2>/dev/null; [ "$k" = prep ] && kill -0 "$a" 2>/dev/null && printf '%s\n' "${f##*/}"; done; true; }
-step_pct(){ local e=$(( $(date +%s) - $1 )) d=$4; [ $e -ge 0 ] || e=0; [ "${d:-0}" -gt 0 ] || d=1; echo $(( $2 + ($3 - $2) * (e * 4) / (e * 4 + d) )); }
 # pkg, state so far, running -> sets STEP_ST (prep / cookie / queue / fail, or empty) and STEP_X ("45", "2/3")
 step_of(){ local k='' a='' b='' c='' d='' e=''; STEP_ST=''; STEP_X=''
   [ -f "$STEPD/$1" ] && read -r k a b c d e < "$STEPD/$1" 2>/dev/null
   case "$k" in
-    prep) kill -0 "$a" 2>/dev/null && { STEP_ST=prep; STEP_X=$(step_pct "$b" "$c" "$d" "$e"); return 0; };;
+    prep) kill -0 "$a" 2>/dev/null && { STEP_ST=prep; STEP_X=$(prep_pct "$1"); return 0; };;
     cookie) case "$2" in ingame|idle|captcha|facelock) ;; *) kill -0 "$a" 2>/dev/null && { STEP_ST=cookie; return 0; };; esac;;
     fail) if [ "$3" = 1 ]; then step_off "$1"; fi;;
   esac
