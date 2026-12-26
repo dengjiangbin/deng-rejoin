@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.27-3"
-AGENT_LABEL="v1.5.2"
+AGENT_VERSION="2026.12.27-4"
+AGENT_LABEL="v1.5.3"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -476,8 +476,8 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     # Facelock: a running clone stuck out of the game (joining / disconnected) may be held at the age-verification wall.
     # Checked only while NOT in game and only if it was not a captcha; an in-game clone is never marked.
     if [ "$r" = 1 ] && [ "$st" != captcha ] && { [ "$st" = joining ] || [ "$st" = dc ]; }; then
-      if face_check "$pkg" "$ps"; then st=facelock; fi
-    elif [ -e "$FACED/$pkg" ]; then rm -f "$FACED/$pkg" "$FACED/$pkg.ev" 2>/dev/null; fi
+      if face_check "$pkg" "$ps"; then st=facelock; [ "$(cat "$FACED/$pkg.kind" 2>/dev/null)" = ban ] && st=banned; fi
+    elif [ -e "$FACED/$pkg" ]; then rm -f "$FACED/$pkg" "$FACED/$pkg.ev" "$FACED/$pkg.kind" "$FACED/$pkg.ask" 2>/dev/null; fi
     # Signed out (honesty): a running clone that never got a native login can't join — it's sitting on Roblox's sign-in
     # screen. Don't keep calling that "Joining" (which never becomes "In game") and misleading the dashboard. Once it's
     # been open long enough that a real sign-in would already show (150s) and it's still not signed in, and it isn't a
@@ -586,7 +586,7 @@ step_of(){ local k='' a='' b='' c='' d='' e=''; STEP_ST=''; STEP_X=''
   [ -f "$STEPD/$1" ] && read -r k a b c d e < "$STEPD/$1" 2>/dev/null
   case "$k" in
     prep) kill -0 "$a" 2>/dev/null && { STEP_ST=prep; STEP_X=$(prep_pct "$1"); return 0; };;
-    cookie) case "$2" in ingame|idle|captcha|facelock) ;; *) kill -0 "$a" 2>/dev/null && { STEP_ST=cookie; return 0; };; esac;;
+    cookie) case "$2" in ingame|idle|captcha|facelock|banned) ;; *) kill -0 "$a" 2>/dev/null && { STEP_ST=cookie; return 0; };; esac;;
     fail) if [ "$3" = 1 ]; then step_off "$1"; fi;;
   esac
   [ "$2" = standby ] || { # opened by this Start (not one still open from before): its turn is over
@@ -2859,6 +2859,22 @@ FACE_RE='age[ _-]?(verif|estimat)|verif[a-z]*[ _-]?(age|identity)|facial[ _-]?ag
 # home screen never matches: "Akun terkunci", "aktivitas mencurigakan", "membuka kunci", "mengonfirmasi bahwa kamu adalah manusia".
 LOCK_RE='akun terkunci|account locked|aktivitas( yang)? mencurigakan|suspicious activity|membuka kunci akun|mengonfirmasi bahwa kamu|adalah manusia|confirm.{0,12}human|you are (a )?human|verify.{0,8}human'
 FACE_EV="$BASE/.facelock_ev"; FACED="${C616_CFG%/*}/face"   # shared dir so the Termux monitor can read it and skip rejoin
+# Roblox itself refuses a locked or punished account: every request answers 403 "User is moderated" (Dec 27: a facelocked
+# clone was kicked, then failed every join with 529 and nothing in its log said why). Asked from this phone, for a clone
+# that cannot get in, at most every 10 minutes. ACCT = 'ok' | 'lock' (no punishment on record: verification / security
+# lock) | 'ban|<what>|<until>' | '' (no answer). ACCT_RAW = Roblox's own words, for the report.
+ACCT=''; ACCT_RAW=''
+acct_ask(){ local ck r code body m mc what till; ACCT=''; ACCT_RAW=''
+  ck=$(ps_clone_cookie "$1") || { ACCT_RAW='no sign-in found'; return 1; }
+  r=$(curl -sS -m 15 -w '\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$ck" 'https://users.roblox.com/v1/users/authenticated' 2>/dev/null); code=${r##*$'\n'}; body=${r%$'\n'*}
+  ACCT_RAW="$code ${body:0:160}"
+  [ "$code" = 200 ] && { ACCT=ok; return 0; }
+  [ "$code" = 403 ] && grep -qi 'moderated' <<<"$body" || return 1
+  m=$(curl -sS -m 15 -w '\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$ck" 'https://usermoderation.roblox.com/v1/not-approved' 2>/dev/null); mc=${m##*$'\n'}; m=${m%$'\n'*}
+  ACCT_RAW+=" / $mc $(tr -d '\r\n' <<<"$m" | cut -c1-600)"
+  [ "$mc" = 200 ] || return 1
+  what=$(jq -r '.punishmentTypeDescription // empty' <<<"$m" 2>/dev/null | tr -cd 'A-Za-z0-9 ._-' | cut -c1-40); till=$(jq -r '.endDate // empty' <<<"$m" 2>/dev/null | tr -cd '0-9TZ:.-' | cut -c1-30)
+  [ -n "$what" ] && ACCT="ban|$what|$till" || ACCT=lock; return 0; }
 face_check(){
   local pkg="$1" since="$2" now hit c found s0 f; now=$(date +%s)
   allowed "$pkg" || return 1
@@ -2876,8 +2892,18 @@ face_check(){
   if [ -z "$hit" ]; then
     hit=$(ui_dump 2>/dev/null | tr '>' '\n' | grep -i "package=\"$pkg\"" | grep -oiE 'text="[^"]*"' | grep -iE "$LOCK_RE" | head -2)
   fi
+  # (3) Roblox's own answer. Only when this session was refused again and again (403), so a slow load asks nothing
+  local kind=lock q="$f.ask" qa='' qk='' n
+  if [ -z "$hit" ]; then
+    n=$(root "f=\$(ls -t /data/data/$pkg/files/appData/logs/*.log /data/data/$pkg/files/appData/logs/*.txt 2>/dev/null | head -1); [ -n \"\$f\" ] && tail -c 3000000 \"\$f\" | grep -ac 'status:403.*bodySize:5[0-9]'" 2>/dev/null | tr -cd '0-9')
+    if [ "${n:-0}" -ge 3 ]; then
+      [ -f "$q" ] && IFS=' ' read -r qa qk < "$q"
+      if ! [[ "$qa" =~ ^[0-9]+$ ]] || [ $((now-qa)) -ge 600 ]; then acct_ask "$pkg"; qk=$ACCT; printf '%s %s\n' "$now" "$qk" > "$q" 2>/dev/null; fi
+      case "$qk" in lock) hit='Roblox: User is moderated, no punishment listed (account lock)';; ban*) kind=ban; hit="Roblox: $qk";; esac
+    fi
+  fi
   if [ -z "$hit" ]; then printf '%s 0 %s\n' "$now" "$since" > "$f" 2>/dev/null; return 1; fi
-  printf '%s 1 %s\n' "$now" "$since" > "$f" 2>/dev/null
+  printf '%s 1 %s\n' "$now" "$since" > "$f" 2>/dev/null; printf '%s' "$kind" > "$f.kind" 2>/dev/null
   local ev; ev=$(printf '%s' "$hit" | tr -d '\r' | sed -E 's/\.ROBLOSECURITY[^ ;]*/.ROBLOSECURITY=<hidden>/g; s/[A-Za-z0-9_+\/=.-]{40,}/<long>/g' | cut -c1-220)
   if [ "$(cat "$f.ev" 2>/dev/null)" != "$ev" ]; then printf '%s' "$ev" > "$f.ev" 2>/dev/null
     { printf '[%s] %s\n' "$(date '+%m-%d %H:%M:%S')" "$pkg"; printf '%s\n' "$ev" | sed 's/^/    /'; } >> "$FACE_EV" 2>/dev/null
@@ -3201,6 +3227,10 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
   if [ -s "$BASE/.captcha_ev" ]; then tail -n 40 "$BASE/.captcha_ev" 2>/dev/null; else echo "  (no captcha seen)"; fi
   echo; echo "===== AGE / FACE VERIFICATION — facelock (clone log lines that matched) ====="
   if [ -s "$FACE_EV" ]; then tail -n 40 "$FACE_EV" 2>/dev/null; else echo "  (no facelock seen)"; fi
+  echo; echo "===== ACCOUNT ANSWER (asked now, only for clones that are not in the game) ====="
+  { local _p _s; for _p in "${APPS[@]}"; do
+      case "$(hstate "$_p")" in ingame|idle) echo "  ${_p##*.}: in the game, not asked"; continue;; esac
+      acct_ask "$_p"; printf '  %s: %s\n    %s\n' "${_p##*.}" "${ACCT:-no answer}" "$(sed -E 's/[A-Za-z0-9_+\/=]{60,}/<long>/g' <<<"$ACCT_RAW")"; done; } 2>/dev/null
   echo; echo "===== STUCK/ACTIVE CLONE LOG TAILS (tokens blanked; to confirm the real verification wording) ====="
   { local _p _f _n=0
     for _p in "${APPS[@]}"; do
