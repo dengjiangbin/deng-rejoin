@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.27-2"
-AGENT_LABEL="v1.5.1"
+AGENT_VERSION="2026.12.27-3"
+AGENT_LABEL="v1.5.2"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -3209,7 +3209,8 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
       [ -n "$_f" ] || continue
       [ "$(root "stat -c %Y '$_f' 2>/dev/null || echo 0" 2>/dev/null)" -ge $(( $(date +%s) - 1200 )) ] || continue   # touched in the last 20 min
       _n=$((_n+1)); echo "  --- ${_p##*.} ---"
-      root "tail -n 10 '$_f' 2>/dev/null" 2>/dev/null | tr -d '\r' | sed -E 's/\.ROBLOSECURITY[^ ;]*/.ROBLOSECURITY=<hidden>/g; s/[A-Za-z0-9_+\/=.-]{40,}/<long>/g' | cut -c1-200 | sed 's/^/    /'
+      # the last lines without the game's repeated warnings, then every connection line of the session: these show a kick
+      root "tail -c 3000000 '$_f' 2>/dev/null | grep -av 'CreatorWarning' | tail -n 30; echo '-- connection'; grep -aiE 'disconnect|kick|connection (lost|accepted)|joining game|replicator|NetworkClient|reason' '$_f' 2>/dev/null | grep -av 'CreatorWarning' | tail -n 25" 2>/dev/null | tr -d '\r' | sed -E 's/\.ROBLOSECURITY[^ ;]*/.ROBLOSECURITY=<hidden>/g; s/[A-Za-z0-9_+\/=.-]{40,}/<long>/g' | cut -c1-200 | sed 's/^/    /'
     done
     [ $_n -eq 0 ] && echo "  (no recent client logs)"
   } 2>/dev/null
