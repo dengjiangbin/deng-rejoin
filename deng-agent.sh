@@ -15,7 +15,7 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.26-68"
+AGENT_VERSION="2026.12.26-69"
 AGENT_LABEL="v1.4.8"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
@@ -3315,9 +3315,16 @@ mon_fresh(){ local d="${C616_CFG%/*}/monitor.lock" p v tv
   p=$(cat "$d/pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null || return 0
   tv=$(tool_ver); [ -n "$tv" ] || return 0
   v=$(cat "$d/ver" 2>/dev/null); [ "$v" = "$tv" ] && return 0
+  # A tool build can stamp the monitor with a version string that is not its outer CODE616_VERSION
+  # (e.g. a label-only bump leaves the packed monitor on its own string). Relaunching then brings the
+  # monitor back on the very same string, so retrying every round would kill and restart it forever.
+  # Attempt the upgrade-restart only ONCE per (tool version + monitor version) pair; a genuinely newer
+  # tool changes tv and is retried, and a monitor that really upgrades matches tv above and never reaches here.
+  [ "$(cat "$BASE/.mon_upto" 2>/dev/null)" = "$tv|$v" ] && return 0
   say "Monitor runs older code (${v:-before v0.9}); restarting it on $tv"
   kill -TERM "$p" 2>/dev/null; for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do kill -0 "$p" 2>/dev/null || break; sleep 1; done
-  timeout 30 bash "$TOOL" --resume-quiet >/dev/null 2>&1 </dev/null; true; }
+  timeout 30 bash "$TOOL" --resume-quiet >/dev/null 2>&1 </dev/null
+  printf '%s' "$tv|$v" > "$BASE/.mon_upto" 2>/dev/null; true; }
 tool_label(){ sed -n 's/^CODE616_LABEL="\([A-Za-z0-9._-]*\)"$/\1/p' "$TOOL" 2>/dev/null | head -1; }
 # Download the newest copy: GitHub raw first, then GitHub's API (never served from a cache, so a release
 # minutes old is there too), then the website's copy. An older or equal copy is never installed.
