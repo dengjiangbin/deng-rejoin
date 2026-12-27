@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-7"
-AGENT_LABEL="v1.7.7"
+AGENT_VERSION="2026.12.28-8"
+AGENT_LABEL="v1.7.8"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -3458,7 +3458,8 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
 # Start and Stop must never fight: a Stop cuts off a Start that is still opening clones, an older Start/Stop that is
 # still waiting is skipped when a newer one came in (pressing Start 5 times = one Start), and the monitor is not
 # brought back while a Start or Stop is busy (it would rejoin clones that are still opening: back and forth).
-start_busy(){ local p; p=$(cat "$BASE/.start.pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; }
+start_busy(){ local p; p=$(cat "$BASE/.start.pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null || return 1
+  tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qE 'deng-agent|code616'; }   # after a phone reboot the number can belong to another program
 start_cut(){ start_busy || return 0; : > "$BASE/.start.cut"
   pkill -TERM -f -- 'code616.sh --start-quiet' 2>/dev/null; local p; p=$(cat "$BASE/.start.pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -TERM "$p" 2>/dev/null
   for _ in 1 2 3 4 5 6 7 8; do start_busy || break; sleep 1; done; true; }
@@ -3474,6 +3475,29 @@ superseded(){ local g="$3" id="$1"; [ -n "$g" ] || return 1
 # ---------- command worker ----------
 # Commands run here, one after another, so a long Start All never stops the heartbeat
 # (the website would otherwise show the cloud phone as offline mid-command).
+# A command is noted in cmdq/<id> ("<action> <times cut off>") when it is taken and dropped once it is answered, so one cut
+# off by a restart (an update, a phone reboot) is not lost: it used to wait on the website forever, a Delta key never saved.
+# An answer the website could not take (it was restarting) is kept in acks/ and sent again.
+CMDQ="$BASE/cmdq"; ACKD="$BASE/acks"; REDO=' '
+cmd_note(){ mkdir -p "$CMDQ"; [ -f "$CMDQ/$1" ] || printf '%s 0\n' "$2" > "$CMDQ/$1"; }
+ack(){ local HTTP='' RESP='' j; j=$(jq -nc --argjson id "$1" --argjson ok "$2" --arg r "$3" '{id:$id,ok:$ok,result:$r}') || return 0
+  mkdir -p "$ACKD"; printf '%s' "$j" > "$ACKD/$1"; rm -f "$CMDQ/$1"
+  api POST /api/device/ack "$j"; case "$HTTP" in 200|400|404) rm -f "$ACKD/$1";; esac; return 0; }
+ack_flush(){ local HTTP='' RESP='' f n=0; for f in "$ACKD"/*; do [ -f "$f" ] || continue
+    [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || date +%s) )) -ge 70 ] || continue   # younger: its own try may still run
+    api POST /api/device/ack "$(cat "$f")"; case "$HTTP" in 200|400|404) rm -f "$f";; *) return 0;; esac
+    n=$((n+1)); [ $n -lt 5 ] || return 0; done; return 0; }
+# at agent start: saves (key, settings, packages, scripts) are taken again when the website sends them again; a Start, Stop
+# or Rejoin is for right then, so it is answered as cut off
+cmd_recover(){ local f id act='' n=''; rm -f "$BASE/.wbusy"
+  for f in "$CMDQ"/*; do [ -f "$f" ] || continue; id=${f##*/}; [[ "$id" =~ ^[0-9]+$ ]] || { rm -f "$f"; continue; }
+    [ ! -f "$ACKD/$id" ] || { rm -f "$f"; continue; }
+    act='' n=''; read -r act n 2>/dev/null < "$f"; [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    case "$act" in set_key|del_key|set_settings|set_packages|push_script|remove_script|set_target|cookie_capture)
+        if [ "$n" -lt 2 ]; then printf '%s %s\n' "$act" "$((n+1))" > "$f"; REDO="$REDO$id "; say "$act (#$id) was cut off by a restart: it is done now"; continue; fi;; esac
+    ack "$id" false 'cut off: the cloud phone restarted during this'; done; return 0; }
+# a command is waiting or running: an update waits for it (75 min at most)
+cmd_open(){ [ -n "$(find "$CMDQ" -type f -mmin -75 2>/dev/null | head -1)" ]; }
 worker(){
   local c id act pl res rc
   while IFS= read -r c; do
@@ -3482,28 +3506,30 @@ worker(){
     id=$(jq -r '.id' <<<"$c"); act=$(jq -r '.action' <<<"$c"); pl=$(jq -c '.payload' <<<"$c")
     if superseded "$id" "$act" "$(cmd_group "$act" "$pl")"; then
       say "→ $act (#$id) skipped: a newer Start/Stop came in"
-      api POST /api/device/ack "$(jq -nc --argjson id "$id" '{id:$id,ok:true,result:"replaced by a newer command"}')"; continue; fi
+      ack "$id" true 'replaced by a newer command'; continue; fi
     say "→ $act (#$id)"
     : > "$BASE/.cmd_at"; printf '%s %s %s\n' "$(date +%s)" "$id" "$act" > "$BASE/.wbusy"
     res=$(run_command "$act" "$pl"); rc=$?
     rm -f "$BASE/.wbusy"; : > "$BASE/.cmd_at"
     say "← $act (#$id) $([ $rc = 0 ] && echo ok || echo FAILED): $(printf '%s' "$res" | tr '\n' ' ' | cut -c1-200)"
     case "$act" in set_key|del_key|set_packages) : > "$BASE/.rescan";; esac   # main loop re-reads key status + users right away
-    api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')"
+    ack "$id" "$([ $rc = 0 ] && echo true || echo false)" "$res"
   done
 }
 
 # A command that has run for 30 minutes is stuck (a hung su, a frozen app): end it and start a fresh worker,
 # so the commands after it are not held up for good.
 tree_of(){ local c; for c in $(pgrep -P "$1" 2>/dev/null); do tree_of "$c"; done; echo "$1"; }   # a process and everything under it
-worker_guard(){ local t='' wid='' wact=''
+worker_guard(){ local t='' wid='' wact='' lim=1800
   [ -f "$BASE/.wbusy" ] || return 0
   read -r t wid wact < "$BASE/.wbusy" 2>/dev/null; [[ "$t" =~ ^[0-9]+$ ]] || { rm -f "$BASE/.wbusy"; return 0; }
-  [ $(( $(date +%s) - t )) -gt 1800 ] || return 0
-  say "→ $wact (#$wid) stuck for 30 minutes; ending it"
+  # opening every clone takes as long as the member's launch delay asks for
+  case "$wact" in start_all|rejoin_all) lim=$((1800 + ${#APPS[@]} * ($(clone_delay) + 120)));; esac
+  [ $(( $(date +%s) - t )) -gt "$lim" ] || return 0
+  say "→ $wact (#$wid) stuck for $((lim/60)) minutes; ending it"
   local all; all=$(tree_of "$WORKER"); kill -TERM $all 2>/dev/null; sleep 1; kill -KILL $all 2>/dev/null
   rm -f "$BASE/.wbusy"
-  [[ "$wid" =~ ^[0-9]+$ ]] && api POST /api/device/ack "$(jq -nc --argjson id "$wid" '{id:$id,ok:false,result:"stopped: took longer than 30 minutes"}')"
+  [[ "$wid" =~ ^[0-9]+$ ]] && ack "$wid" false "stopped: took longer than $((lim/60)) minutes"
   worker < "$BASE/cmd.fifo" & WORKER=$!
 }
 
@@ -3584,6 +3610,7 @@ self_update(){
 ver_lt(){ [ -n "$1" ] && [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }
 update_round(){ local nt=0 na=0
   UPD_NEXT=$(( $(date +%s) + 30 ))
+  cmd_open && { UPD_UNTIL=$(( $(date +%s) + 300 )); return 0; }   # the restart would cut a command off: wait for it
   if [ "${UPW_T:--}" = - ] && [ "${UPW_A:--}" = - ]; then UPD_UNTIL=0; update_tool; self_update || say "Agent is up to date ($AGENT_VERSION)."; return; fi
   [ "${UPW_T:--}" != - ] && { [ -z "$(tool_ver)" ] || ver_lt "$(tool_ver)" "$UPW_T"; } && nt=1
   [ "${UPW_A:--}" != - ] && ver_lt "$AGENT_VERSION" "$UPW_A" && na=1
@@ -3663,12 +3690,13 @@ loop(){
   # sendiri, jadi hanya berjalan sekali dan tidak pernah melawan pilihan pengguna sesudahnya.
   [ -f "$HOME/code616.sh" ] && ( timeout 25 bash "$HOME/code616.sh" --grid-autoset </dev/null >/dev/null 2>&1 || true ) &
   local FIFO="$BASE/cmd.fifo"; rm -f "$FIFO"; mkfifo -m 600 "$FIFO"
+  cmd_recover
   worker < "$FIFO" & WORKER=$!
   exec 3>"$FIFO"
   trap 'kill $WORKER 2>/dev/null; rm -f "$PIDFILE" "$FIFO"' EXIT
   declare -A SENT
   # commands already taken before a restart (an update restarts the agent): never run twice
-  local sid; while read -r sid; do [ -n "$sid" ] && SENT[$sid]=1; done < <(tail -n 100 "$BASE/taken_ids" 2>/dev/null)
+  local sid; while read -r sid; do [ -n "$sid" ] && [[ "$REDO" != *" $sid "* ]] && SENT[$sid]=1; done < <(tail -n 100 "$BASE/taken_ids" 2>/dev/null)
   local tick=0 st body rev c id
   android_sdk >/dev/null   # asked once, here: the reports run in subshells, which cannot remember it
   load_apps; hb_install
@@ -3723,6 +3751,7 @@ loop(){
     if [ $((tick % 2)) = 0 ]; then key_heal; kw_tick; elif [ "$(kw_get phase)" != ok ]; then kw_tick; fi   # ~10s, ~5s while a key check runs: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
     if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
+    if [ "$HTTP" = 200 ]; then ack_flush; fi
     if [ "$HTTP" = 200 ] && [ $((tick % 3)) = 1 ]; then cookie_scan_tick; fi   # check a fresh cookie upload fast, in the background
     if [ "$HTTP" = 200 ]; then
       rev=$(jq -r '.config.rev // -1' <<<"$body")
@@ -3739,15 +3768,16 @@ loop(){
         if [ "$act" = get_logs ] || [ "$act" = update_agent ] || [ "$act" = door_bake ] || [ "$act" = door_test ]; then
           # never queued behind a long Start: a report and an update request run right away, on their own
           ( say "→ $act (#$id)"; pl=$(jq -c '.payload' <<<"$c"); res=$(run_command "$act" "$pl"); rc=$?
-            api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')" ) &
+            ack "$id" "$([ $rc = 0 ] && echo true || echo false)" "$res" ) &
         elif [ "$act" = stop_all ] || [ "$act" = stop_clone ]; then
           # a Stop does not wait behind a Start: it cuts the Start off (whole phone) and runs right away
+          cmd_note "$id" "$act"
           ( [ "$act" = stop_all ] && start_cut; : > "$BASE/.cmd_at"; load_conf; load_apps; say "→ $act (#$id)"
             pl=$(jq -c '.payload' <<<"$c"); res=$(run_command "$act" "$pl"); rc=$?; : > "$BASE/.cmd_at"
-            api POST /api/device/ack "$(jq -nc --argjson id "$id" --argjson ok $([ $rc = 0 ] && echo true || echo false) --arg r "$res" '{id:$id,ok:$ok,result:$r}')" ) &
+            ack "$id" "$([ $rc = 0 ] && echo true || echo false)" "$res" ) &
         elif [ "$act" = start_all ] && start_busy; then   # Start pressed again while it is still opening clones: one Start is enough
-          api POST /api/device/ack "$(jq -nc --argjson id "$id" '{id:$id,ok:true,result:"already starting"}')"
-        else printf '%s\n' "$c" >&3; fi
+          ack "$id" true 'already starting'
+        else cmd_note "$id" "$act"; printf '%s\n' "$c" >&3; fi
         [ "$(wc -l < "$BASE/taken_ids" 2>/dev/null || echo 0)" -gt 300 ] && { tail -n 100 "$BASE/taken_ids" > "$BASE/taken_ids.t" && mv -f "$BASE/taken_ids.t" "$BASE/taken_ids"; }
       done < <(jq -c '.commands[]?' <<<"$body")
     fi
