@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-1"
-AGENT_LABEL="v1.7.1"
+AGENT_VERSION="2026.12.28-2"
+AGENT_LABEL="v1.7.2"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -362,6 +362,8 @@ clone_signed(){ # true only if this clone is NATIVELY logged in — the app deci
   local f="/data/data/$p/files/appData/LocalStorage/appStorage.json" r=false un
   un=$(root "cat '$f' 2>/dev/null" 2>/dev/null | jq -r '.Username // empty' 2>/dev/null)
   [ -n "$un" ] && r=true
+  # the account this clone has, so a sign-in after a reinstall puts the same one back
+  if [[ "$un" =~ ^[A-Za-z0-9_]{3,20}$ ]] && [ "$(cat "$BASE/.acct/$p" 2>/dev/null)" != "$un" ]; then mkdir -p "$BASE/.acct"; printf '%s' "$un" > "$BASE/.acct/$p"; fi
   SIGNED_V[$p]=$r; SIGNED_T[$p]=$nowt; echo "$r"
 }
 # Optimize Device + RAM Protection. Two modes via cfg RAMX (1 = extreme, default; 0 = normal):
@@ -1670,9 +1672,22 @@ door_stale(){ local p="$1" r
 bank_live(){ [ "$(cfg_num AUTOBANK 1)" = 1 ] || return 0; is_clone "$1" || return 0
   [ "$(clone_signed "$1")" = true ] || return 0; local r; r=$(capture_one "$1" 2>/dev/null | tr '\n' ' ' | cut -c1-120)
   dlog "pre-rebuild bank ${1##*.}: ${r:-no cookie}"; }
+# A reinstall wipes the clone's login (owner, Dec 28: a signed-in account is never disturbed, on a fresh download or later).
+# True = do not reinstall: an account is signed in, or it cannot be told right now (nothing readable, Roblox not answering).
+door_keep(){ local p="$1" f="/data/data/$1" t ck rc; WHO=''
+  SIGNED_T[$p]=0; [ "$(clone_signed "$p")" = true ] && return 0
+  t=$(root "[ -d '$f' ] && { [ -s '$f/files/appData/LocalStorage/appStorage.json' ] && cat '$f/files/appData/LocalStorage/appStorage.json' || echo none; }" 2>/dev/null)
+  [ "$t" = none ] || jq -e 'type=="object" and ((.Username // "")=="")' <<<"$t" >/dev/null 2>&1 || return 0
+  # never injected: a cookie in there is the member's own sign-in, not one DENG handed over. A dead one is no sign-in
+  door_injected "$p" && return 1
+  command -v sqlite3 >/dev/null 2>&1 || pkg install -y sqlite >/dev/null 2>&1
+  ck=$(ps_clone_cookie "$p") || return 1
+  [ "${#ck}" -gt 50 ] || return 1
+  cookie_who "$ck"; rc=$?; [ "$rc" != 2 ]; }
 door_refresh(){ local p="$1" sdk rev ap carries
   [ "$(cfg_num INJECT 1)" = 1 ] || return 0
   is_clone "$p" || return 0
+  door_keep "$p" && { door_injected "$p" || dlog "${p##*.}: an account is signed in, clone left as it is"; return 0; }
   # Missing Door → inject it (needed for sign-in on EVERY Android version — this part never changes). Only case where we
   # touch a clone that isn't already injected.
   door_injected "$p" || { bank_live "$p"; door_inject "$p" >/dev/null 2>&1; return 0; }
@@ -1718,6 +1733,7 @@ door_grant(){ local p="$1" cur
 # One build at a time: Start and the auto sign-in both prepare clones, in the same scratch folder. The second one waits,
 # and finds the clone ready.
 door_inject(){ local lk="$BASE/door/inj.lk" h rc k=''; mkdir -p "$BASE/door"
+  door_keep "$1" && { dlog "${1##*.}: an account is signed in, not reinstalled"; echo 'an account is signed in, clone left as it is'; return 4; }
   until mkdir "$lk" 2>/dev/null; do h=$(cat "$lk/pid" 2>/dev/null)
     if [[ "$h" =~ ^[0-9]+$ ]]; then kill -0 "$h" 2>/dev/null || rm -rf "$lk"
     elif [ $(( $(date +%s) - $(stat -c %Y "$lk" 2>/dev/null || date +%s) )) -gt 10 ]; then rm -rf "$lk"; fi; sleep 1; done
@@ -1803,6 +1819,7 @@ door_test(){
   [ -n "$pkg" ] || { echo 'no clone to test'; return 1; }
   dlog "TEST ${pkg##*.}: inject + launch + capture (monitor held off this clone so a crash can't loop)…"
   local rc; door_inject "$pkg" 1 >/dev/null 2>&1; rc=$?   # force a fresh rebuild so the test uses the CURRENT dengject
+  [ "$rc" != 4 ] || { echo "can't test ${pkg##*.}: an account is signed in there and the test would wipe it"; return 1; }
   if [ "$rc" = 3 ]; then
     dlog "TEST ${pkg##*.}: injected by an older build, no clean copy cached to rebuild from — reinstall this clone once, then test again."
     echo "can't test ${pkg##*.}: it was injected by an older build and there's no clean copy to rebuild from. Reinstall this clone once (then the next test injects it fresh)."
@@ -1896,6 +1913,7 @@ door_bake(){
 clone_signout(){ local p="$1"; allowed "$p" || return 0; root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; sleep 1
   # wipe the native session so the clone reads as empty; a fresh account is then injected and signed in
   root "rm -f '/data/data/$p/files/appData/LocalStorage/appStorage.json' '/data/data/$p/shared_prefs/WebViewCookieHandlerNativeStorage.xml' '/data/data/$p/shared_prefs/coreinit.xml'; rm -rf '/data/data/$p/app_webview/Default/Cookies' '/data/data/$p/app_webview/Default/Cookies-journal' 2>/dev/null; true" >/dev/null 2>&1
+  rm -f "$BASE/.acct/$p"   # this account is swapped out on purpose: it is not put back
   SIGNED_T[$p]=0; }
 bank_locked(){ local lf="$BASE/.autosignin.lk" h; h=$(cat "$lf" 2>/dev/null); [[ "$h" =~ ^[0-9]+$ ]] && kill -0 "$h" 2>/dev/null; }
 bank_signin_bg(){ local reason="$1"; bank_locked && return 0
@@ -1940,16 +1958,29 @@ cookie_restore_auto(){ local BANK_OUT=0
   local ok=0 cid ck p got injected taken=" " q qu rc miss again
   for q in "${APPS[@]}"; do is_clone "$q" || continue; case " ${empties[*]} " in *" $q "*) continue;; esac
     qu=$(user_of "$q" 2>/dev/null); [ -n "$qu" ] && taken="$taken${qu,,} "; done
+  # Each clone gets the account it had, if the bank has it. It is looked for in the newest batches (accounts saved from a
+  # clone come first); while a clone waits its turn, its account is not given to another one.
+  local -A want=() used=(); local own i n=0 resv=" "
+  for p in "${empties[@]}"; do want[$p]=$(cat "$BASE/.acct/$p" 2>/dev/null); want[$p]=${want[$p],,}; [ -z "${want[$p]}" ] || resv="$resv${want[$p]} "; done
+  own_at(){ local j; for j in "${!nms[@]}"; do [ "${nms[$j],,}" = "$1" ] && [ -z "${used[$j]:-}" ] && { printf '%s' "$j"; return 0; }; done; return 1; }
+  for p in "${empties[@]}"; do [ -z "${want[$p]}" ] || until own_at "${want[$p]}" >/dev/null; do [ "$n" -lt 4 ] && bank_more || break; n=$((n+1)); done; done
   for p in "${empties[@]}"; do
     [ -z "${CR_SI:-}" ] || [ "$(intent_get all)" = "$CR_SI" ] || { echo 'auto sign-in stopped: Stop was pressed'; return 1; }
-    got=0; injected=0; miss=0; again=()
+    got=0; injected=0; miss=0; again=(); own=''
+    [ -z "${want[$p]}" ] || { own=$(own_at "${want[$p]}"); resv=${resv/" ${want[$p]} "/ }; }
+    # signed in by the member, only not seen as such yet: neither reinstalled nor given another account
+    if [ "$(cfg_num INJECT 1)" = 1 ] && ! door_injected "$p" && door_keep "$p"; then
+      echo "${p##*.}: an account is signed in, left as it is"; qu=$(jq -r '.name // empty' <<<"$WHO" 2>/dev/null); [ -z "$qu" ] || taken="$taken${qu,,} "; continue; fi
     # A dead cookie costs one quick check and the next one is tried, with no limit. A LIVE cookie that will not go in
     # 3 times means the clone is the problem: stop there and leave those accounts for the other clones.
     while :; do
       [ -z "${CR_SI:-}" ] || [ "$(intent_get all)" = "$CR_SI" ] || { echo 'auto sign-in stopped: Stop was pressed'; return 1; }
-      [ "$at" -lt "${#ids[@]}" ] || bank_more || break
-      cid=${ids[$at]}; ck=${cks[$at]}; local anm=${nms[$at]} alo; alo=${anm,,}; at=$((at+1))
-      if [ -n "$alo" ]; then case "$taken" in *" $alo "*) echo "— ${p##*.}: skipping @$anm (already signed in on another clone)"; continue;; esac; fi
+      if [ -n "$own" ]; then i=$own; own=''; used[$i]=1
+      else [ "$at" -lt "${#ids[@]}" ] || bank_more || break
+        i=$at; at=$((at+1)); [ -z "${used[$i]:-}" ] || continue; fi
+      cid=${ids[$i]}; ck=${cks[$i]}; local anm=${nms[$i]} alo; alo=${anm,,}
+      if [ -n "$alo" ]; then case "$taken" in *" $alo "*) echo "— ${p##*.}: skipping @$anm (already signed in on another clone)"; continue;; esac
+        case "$resv" in *" $alo "*) again+=("$i"); continue;; esac; fi
       echo "— ${p##*.} <- account #$cid"
       # empty clone + not yet carrying our Door → build the injected clone first, so the Door is present to install the
       # cookie in-process on launch. One-time per clone (then door_injected is true and this is skipped). Proven on A12:
@@ -1962,7 +1993,7 @@ cookie_restore_auto(){ local BANK_OUT=0
         2) api POST /api/device/cookie-dead "{\"id\":$cid}" >/dev/null 2>&1; echo "${p##*.}: account #$cid is signed out — marked Dead in the bank, trying the next account";;
         3) ;;
         4) echo "auto sign-in stopped: Roblox is not answering (signed in $ok of ${#empties[@]})"; return 1;;
-        *) again+=("$((at-1))"); miss=$((miss+1)); echo "${p##*.}: account #$cid didn't take ($miss of 3)"
+        *) again+=("$i"); miss=$((miss+1)); echo "${p##*.}: account #$cid didn't take ($miss of 3)"
            [ "$miss" -lt 3 ] || { echo "${p##*.}: 3 live accounts did not go in — this clone has a problem, moving on"; break; };;
       esac
     done
@@ -3243,37 +3274,15 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
     root "cat '$f' 2>/dev/null" | jq -r 'to_entries[] | "  \(.key) = \(.value|tostring|length) chars"' 2>/dev/null | sort -t= -k2 -rn | head -30
     echo "  prefs.xml entries:"; root "cat /data/data/$p/shared_prefs/prefs.xml 2>/dev/null" | grep -oE '<[a-z]+ name="[^"]+"' | sed -E 's/<([a-z]+) name="([^"]+)"/    \1 \2/' | head -25
   done
-  echo; echo "===== NEWER SESSION STORE (read-only; paths, sizes, sqlite schema + row counts — never values) ====="
-  # Newer clone builds may keep the native login OUTSIDE files/appData/LocalStorage (e.g. files/datastore), which is why
-  # appStorage.json reads MISSING and clone_signed sees every clone as empty. Find where the login actually lives.
-  local SQ2; SQ2=$(command -v sqlite3 2>/dev/null)
-  for p in "${APPS[@]}"; do
-    echo "--- $p ---"
-    root "b=/data/data/$p
-      echo '  files/ (depth 2 — type size path):'
-      find \"\$b/files\" -maxdepth 2 -printf '    %y %10s %p\n' 2>/dev/null | sed \"s#\$b/##\" | head -60
-      echo '  login-marker files under files/ (name only, never contents):'
-      timeout 25 grep -rlaiE 'Username|AuthToken|ROBLOSECURITY|accountName|\"userId\"' \"\$b/files\" 2>/dev/null --exclude-dir=cache --exclude-dir=code_cache --exclude-dir=http_cache --exclude-dir=rbx-storage | sed \"s#\$b/##\" | head -15
-      echo '  candidate sqlite stores:'
-      for f in \"\$b/files/datastore\"/* \"\$b/files/datastore\" \"\$b/files\"/*.db \"\$b/files\"/*.sqlite*; do
-        [ -f \"\$f\" ] || continue
-        head -c 15 \"\$f\" 2>/dev/null | grep -q 'SQLite format' && echo \"    SQLITE \$(stat -c %s \"\$f\" 2>/dev/null)  \${f##*b/}\" || echo \"    plain  \$(stat -c %s \"\$f\" 2>/dev/null)  \${f##*b/}\"
-      done" 2>/dev/null
-    if [ -n "$SQ2" ]; then
-      while IFS= read -r db; do
-        [ -n "$db" ] || continue
-        root "head -c 15 '$db' 2>/dev/null" | grep -q 'SQLite format' || continue
-        echo "  sqlite ${db##*/}:"
-        root "cp '$db' /data/local/tmp/.dsp 2>/dev/null; chmod 666 /data/local/tmp/.dsp 2>/dev/null" 2>/dev/null
-        "$SQ2" /data/local/tmp/.dsp ".schema" 2>&1 | grep -iE 'CREATE TABLE' | cut -c1-200 | sed 's/^/    /' | head -20
-        local t2
-        for t2 in $("$SQ2" /data/local/tmp/.dsp ".tables" 2>/dev/null); do
-          echo "    $t2: $("$SQ2" /data/local/tmp/.dsp "select count(*) from \"$t2\"" 2>/dev/null) rows"
-        done
-        root "rm -f /data/local/tmp/.dsp" 2>/dev/null
-      done < <(root "for f in /data/data/$p/files/datastore /data/data/$p/files/datastore/* /data/data/$p/files/*.db /data/data/$p/files/*.sqlite*; do [ -f \"\$f\" ] && echo \"\$f\"; done" 2>/dev/null)
-    fi
-  done
+  echo; echo "===== CLONES THAT DO NOT FINISH OPENING (read-only; long values cut) ====="
+  local cut_v='s/_\|WARNING[^ "<]*/<cookie>/g; s/[A-Za-z0-9_+\/=-]{60,}/<long>/g'
+  echo "-- crash buffer"; root "logcat -b crash -d -t 120 2>/dev/null" 2>/dev/null | sed -E "$cut_v" | cut -c1-260
+  echo "-- crashes and hangs Android kept"
+  root "for t in data_app_crash data_app_native_crash data_app_anr; do echo \"[\$t]\"; timeout 15 dumpsys dropbox --print \$t 2>/dev/null | tail -n 60; done; ls -lt /data/tombstones 2>/dev/null | head -8" 2>/dev/null | sed -E "$cut_v" | cut -c1-260
+  for p in "${APPS[@]}"; do echo "--- ${p##*.}: $(door_injected "$p" && echo 'rebuilt by DENG' || echo original), its account is remembered: $([ -s "$BASE/.acct/$p" ] && echo yes || echo no)"
+    root "d=/data/data/$p; dumpsys package '$p' 2>/dev/null | grep -E 'versionName|versionCode|primaryCpuAbi|firstInstallTime|lastUpdateTime' | head -6
+      find \$d/files -maxdepth 3 2>/dev/null | grep -v splitcompat | sed \"s#^\$d/#  #\" | head -40
+      i=\$(pidof '$p' | cut -d' ' -f1); [ -n \"\$i\" ] && { grep -E '^(State|Threads|VmRSS)' /proc/\$i/status | sed 's/^/  /'; logcat -d --pid=\$i -t 120 2>/dev/null; }" 2>/dev/null | sed -E "$cut_v" | cut -c1-240; done
   echo; echo "===== DELTA KEY WATCHER (state + last 40 events) ====="
   if [ -f "$BASE/.kw" ]; then sed 's/^/  /' "$BASE/.kw" 2>/dev/null; else echo "  (no state yet)"; fi
   [ -f "$BASE/.kw.look" ] && echo "  last look: $(cut -c1-220 "$BASE/.kw.look" 2>/dev/null)"
