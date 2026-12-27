@@ -8,6 +8,8 @@ eval "$(cut_fn clone_signed '# Optimize Device')"
 eval "$(cut_fn door_keep 'door_refresh(){')"
 eval "$(cut_fn door_refresh 'door_tools(){')"
 eval "$(cut_fn door_inject 'door_build(){')"
+AGENT_VERSION=T1; eval "$(cut_fn sfail_n 'sfail_out(){')"; SFAIL_MAX=3; eval "$(cut_fn sfail_out 'SIGNOUT_HEAL_AT=0')"
+eval "$(cut_fn signout_heal 'cap_cookie_swap(){')"; SIGNOUT_HEAL_AT=0
 eval "$(awk '/^cookie_restore_auto\(\)\{/{p=1} p{print} p&&/^}/{exit}' "$A")"
 root(){ local c="$1"; case "$c" in *"pm path"*) echo package:/x; return;; *"unzip -l"*) return 0;; esac
   c=${c//\/data\/data/$DATA_ROOT}; [ -z "$ROOTFAIL" ] || return 1; bash -c "$c"; }
@@ -53,4 +55,18 @@ forget; st b "$IN"; ok "signed-in clone is not touched" "$(fill)" "a=carl c=Ann 
 ok "its account is remembered" "$(cat "$BASE/.acct/b" 2>/dev/null)" Bob_1
 st b none; forget; INJ[a]=0; CK[a]=live$L; ok "own login on a fresh clone is not replaced" "$(fill)" "b=carl c=Ann "
 ok "and not reinstalled" "$(cat "$BASE/built" 2>/dev/null)" ""
+# 3 failed rounds, then left alone until a Start or a new version; the member is told once, also when the server was away
+mon_on(){ echo true; }; start_busy(){ return 1; }; bank_locked(){ return 1; }; OFFD=$BASE/off; bank_signin_bg(){ cookie_restore_auto >/dev/null; }
+eval "real_$(declare -f api)"; TOLD=''; SRV=404
+api(){ if [ "$2" = /api/device/signin-stuck ]; then HTTP=$SRV; [ "$SRV" != 200 ] || TOLD="$TOLD$(jq -r '.clones|join("+")' <<<"$3") "; return; fi; real_api "$@"; }
+round(){ rm -f "$BASE/log"; SIGNOUT_HEAL_AT=0; signout_heal '{"list":[{"pkg":"a","state":"signout"},{"pkg":"b","state":"signout"}]}'; N=$(grep -c '^a=' "$BASE/log" 2>/dev/null); N=${N:-0}; }
+APPS=(a b); CK=(); INJ[a]=1; INJ[b]=1; st a none; st b "$IN"; forget; REST=([carl]=1 [Ann]=1 [dee]=1 [Bob_1]=1); T=''
+for i in 1 2 3 4 5; do round; T="$T$N "; done; ok "3 rounds of 3 accounts, then stops" "$T" "3 3 3 0 0 "
+ok "server away: not marked as told" "$TOLD" ""; SRV=200; round; round; ok "told once" "$TOLD" "a "
+sfail_clear a; round; ok "Start tries again" "$N" 3
+round; round; round; ok "and stops again" "$N" 0; AGENT_VERSION=T2; round; ok "a new version tries again" "$N" 3
+REST=(); round; round; ok "in at last: counter gone" "$(ls "$BASE/.sfail" | tr -d '\n')" ""
+BANK=(); sfail_clear a; for i in 1 2 3 4; do round; done; ok "an empty bank is not a failed clone" "$(sfail_n a)" 0
+BANK=(10:carl 9:Ann 8:dee 7:Bob_1); REST=([carl]=1 [Ann]=1 [dee]=1 [Bob_1]=1); for i in 1 2 3; do round; done; ok "given up" "$(sfail_n a)" 3
+SIGNOUT_HEAL_AT=0; signout_heal '{"list":[{"pkg":"a","state":"ingame"}]}'; ok "signed in by hand and playing: counter gone" "$(sfail_n a)" 0
 exit $F

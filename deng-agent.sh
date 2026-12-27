@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-2"
-AGENT_LABEL="v1.7.2"
+AGENT_VERSION="2026.12.28-3"
+AGENT_LABEL="v1.7.3"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1920,13 +1920,28 @@ bank_signin_bg(){ local reason="$1"; bank_locked && return 0
   ( echo $BASHPID > "$BASE/.autosignin.lk"; say "$reason"
     cookie_restore_auto 2>&1 | while IFS= read -r l; do printf '[%s]   %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done
     rm -f "$BASE/.autosignin.lk" ) >> "$BASE/agent.log" 2>&1 & }
+# A clone that no account gets into is not tried forever (owner, Dec 28): after 3 failed rounds it is left alone and the
+# member is told once. A Start or a new agent version tries again. .sfail/<pkg> = "<failed rounds> <agent version> <told>"
+SFAIL_MAX=3
+sfail_n(){ local n v; read -r n v _ 2>/dev/null < "$BASE/.sfail/$1"; [ "$v" = "$AGENT_VERSION" ] && [[ "$n" =~ ^[0-9]+$ ]] || n=0; echo "$n"; }
+sfail_out(){ [ "$(sfail_n "$1")" -ge "$SFAIL_MAX" ]; }
+sfail_add(){ local n; n=$(($(sfail_n "$1") + 1)); mkdir -p "$BASE/.sfail"; printf '%s %s 0\n' "$n" "$AGENT_VERSION" > "$BASE/.sfail/$1"
+  [ "$n" -lt "$SFAIL_MAX" ] || echo "${1##*.}: no account got in after $n rounds, not tried again until the next Start"; }
+sfail_clear(){ rm -f "$BASE/.sfail/$1"; }
+sfail_tell(){ local f n v t l='' fs=(); for f in "$BASE"/.sfail/*; do [ -f "$f" ] || continue; read -r n v t < "$f"
+    sfail_out "${f##*/}" && [ "$t" = 0 ] && { fs+=("$f"); l="$l ${f##*/}"; }; done
+  [ -n "$l" ] || return 1
+  api POST /api/device/signin-stuck "$(jq -nc --arg l "${l# }" '{clones:($l|split(" "))}')"   # not taken (server busy or older): asked again next time
+  [ "$HTTP" != 200 ] || for f in "${fs[@]}"; do read -r n v t < "$f"; printf '%s %s 1\n' "$n" "$v" > "$f"; done; return 0; }
 SIGNOUT_HEAL_AT=0
 signout_heal(){ local st="$1" now p state any=0
   [ "$(mon_on)" = true ] || return 0; [ -f "$BASE/.wbusy" ] && return 0; start_busy && return 0; bank_locked && return 0
   now=$(date +%s); [ $((now - SIGNOUT_HEAL_AT)) -ge 180 ] || return 0   # at most every 3 min
   while IFS=$'\t' read -r p state; do [ -n "$p" ] || continue
-    [ "$state" = signout ] && [ ! -f "$OFFD/$p" ] && [ ! -f "$HOLDD/$p" ] && { any=1; break; }
+    case "$state" in ingame|idle) [ ! -f "$BASE/.sfail/$p" ] || sfail_clear "$p";; esac   # playing again, e.g. signed in by hand
+    [ "$state" = signout ] && [ ! -f "$OFFD/$p" ] && [ ! -f "$HOLDD/$p" ] && ! sfail_out "$p" && { any=1; break; }
   done < <(jq -r '.list[]? | [.pkg, .state] | @tsv' <<<"$st" 2>/dev/null)
+  sfail_tell && SIGNOUT_HEAL_AT=$now
   [ "$any" = 1 ] || return 0; SIGNOUT_HEAL_AT=$now
   bank_signin_bg "a clone is signed out (its account dropped) — swapping a fresh account from the bank"; }
 cap_cookie_swap(){ local p="$1" m now; m="$BASE/.capswap/$p"; now=$(date +%s); mkdir -p "$BASE/.capswap"
@@ -1940,9 +1955,10 @@ cap_cookie_swap(){ local p="$1" m now; m="$BASE/.capswap/$p"; now=$(date +%s); m
 cookie_restore_auto(){ local BANK_OUT=0
   load_apps 2>/dev/null; exec_map 2>/dev/null
   [ ${#APPS[@]} -gt 0 ] || { echo 'no clones on this phone'; return 1; }
-  local p empties=()
-  for p in "${APPS[@]}"; do is_clone "$p" || continue; SIGNED_T[$p]=0; [ "$(clone_signed "$p")" = true ] || empties+=("$p"); done
-  [ ${#empties[@]} -gt 0 ] || { echo 'every clone is already signed in — nothing to fill'; return 0; }
+  local p empties=() left=0
+  for p in "${APPS[@]}"; do is_clone "$p" || continue; SIGNED_T[$p]=0; [ "$(clone_signed "$p")" = true ] && { sfail_clear "$p"; continue; }
+    sfail_out "$p" && { left=1; echo "${p##*.}: no account got in before, waiting for the next Start"; continue; }; empties+=("$p"); done
+  [ ${#empties[@]} -gt 0 ] || { [ "$left" = 1 ] || echo 'every clone is already signed in — nothing to fill'; return 0; }
   # The bank comes in batches. When one runs out the next is asked for, leaving out the ids already tried, so the walk
   # only ends when a live cookie is in or the whole bank has been tried.
   local ids=() cks=() nms=() tried="" at=0
@@ -1998,6 +2014,7 @@ cookie_restore_auto(){ local BANK_OUT=0
       esac
     done
     [ "$got" = 1 ] || [ "$miss" -ge 3 ] || { [ "$HTTP" = 200 ] && { echo "${p##*.}: no working account left in the bank"; BANK_OUT=1; } || { echo "auto sign-in stopped: could not read the account bank"; return 1; }; }
+    if [ "$got" = 1 ]; then sfail_clear "$p"; elif [ "$miss" -gt 0 ]; then sfail_add "$p"; fi
     for q in "${again[@]}"; do ids+=("${ids[$q]}"); cks+=("${cks[$q]}"); nms+=("${nms[$q]}"); done
   done
   # shortcut: distinct-within-this-run only; the lasting clone<->account map (so a clone keeps its account across
@@ -2076,6 +2093,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # A long preparation can be cut by a Stop (or a newer Start): $si is the order this Start was given in.
                local si rs=0; si=$(intent_get all); load_apps
                { [ "$(jq -r '.restart // 0' <<<"$pl")" = 1 ] || [ "$(mon_on)" != true ]; } && rs=1
+               for p in "${APPS[@]}"; do sfail_clear "$p"; done   # pressed by the member: every clone gets a fresh try
                q_begin $rs; mkdir -p "$STEPD"; echo "$BASHPID" > "$STEPD/.preparing"
                # EXPERIMENTAL real-flow test: when the payload carries autosignin (the server sets it only for the
                # superadmin's Start), wait for the clones to boot, then sign every still-empty clone in from the bank.
@@ -2240,6 +2258,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     delta_getkey) delta_getkey "$(jq -r '.pkg // empty' <<<"$pl")"; return $?;;
     install_apk) ( apk_job "$pl" ) >/dev/null 2>&1 & echo 'install started'; return 0;;
     start_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; local si="$(intent_get all) $(intent_get "$pkg")"
+               sfail_clear "$pkg"
                is_clone "$pkg" && door_refresh "$pkg"   # rebuild if the injector is newer than this clone's door
                [ "$(intent_get all) $(intent_get "$pkg")" = "$si" ] || { echo 'stopped by a newer Start/Stop'; return 1; }
                url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
