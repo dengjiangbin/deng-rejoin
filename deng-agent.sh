@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.27-8"
-AGENT_LABEL="v1.5.7"
+AGENT_VERSION="2026.12.27-9"
+AGENT_LABEL="v1.5.8"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1975,6 +1975,15 @@ has_freeform_feature(){ # the ROM ships the freeform feature (without it, enable
   [ -n "$FREEFORM_FEAT" ] && { [ "$FREEFORM_FEAT" = 1 ]; return; }
   if root "pm list features 2>/dev/null" 2>/dev/null | grep -q 'freeform_window_management'; then FREEFORM_FEAT=1; else FREEFORM_FEAT=0; fi
   [ "$FREEFORM_FEAT" = 1 ]; }
+# v1.5.6 / tool v0.5.7 (out for a few minutes on Dec 27) wrongly switched off Android's own window settings on phones below
+# Android 12. Put them back there, once: only where that release left its mark and the phone itself supports windows
+# (every such phone we have a report from had both on). The mark stays, so an old monitor still running never repeats it.
+ff_undo(){ local d m=''; for d in "$BASE" "${C616_CFG%/*}"; do [ -f "$d/.fftidy" ] && [ ! -f "$d/.ffback" ] && m+="$d "; done
+  [ -n "$m" ] && [ "$(android_sdk)" -gt 0 ] 2>/dev/null || return 0
+  if [ "$(android_sdk)" -lt 31 ] && has_freeform_feature; then
+    root "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1" >/dev/null 2>&1 || return 0
+    flog "Android's window settings put back"; fi
+  for d in $m; do : > "$d/.ffback"; done; return 0; }
 float_on(){ local f; f=$(cfg_get FLOAT 2>/dev/null)
   [ "$f" = 0 ] && return 1
   [ "$f" = 1 ] && return 0
@@ -2001,7 +2010,7 @@ app_open(){ FFM=''; if ff_win "$1"; then FFM='--windowingMode 5'
 # An Android window lies behind whatever is opened full screen: opening Termux (or going Home) hid every clone, and Roblox
 # leaves the game about 40 s after it is hidden. Lift the clones back on top, at most once in 5 minutes so Termux stays usable.
 FFC_AT=0
-ff_cover(){ local now p; now=$(date +%s); [ $((now - FFC_AT)) -ge 300 ] && [ "$(android_sdk)" -ge 31 ] || return 0
+ff_cover(){ ff_undo; local now p; now=$(date +%s); [ $((now - FFC_AT)) -ge 300 ] && [ "$(android_sdk)" -ge 31 ] || return 0
   local up; up=$(awk '$3==1{print $1}' "$BASE/.health" 2>/dev/null); [ -n "$up" ] || return 0
   start_busy && return 0; [ "$(kw_get phase)" = ok ] || [ -z "$(kw_get phase)" ] || return 0
   root "dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity'" 2>/dev/null | grep -qiE ' com\.termux/|launcher' || return 0
