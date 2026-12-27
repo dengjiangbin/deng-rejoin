@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.27-10"
-AGENT_LABEL="v1.5.9"
+AGENT_VERSION="2026.12.27-11"
+AGENT_LABEL="v1.6.0"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -3240,6 +3240,37 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
     echo "--- $p ($(root "stat -c %s '$f' 2>/dev/null") bytes) ---"
     root "cat '$f' 2>/dev/null" | jq -r 'to_entries[] | "  \(.key) = \(.value|tostring|length) chars"' 2>/dev/null | sort -t= -k2 -rn | head -30
     echo "  prefs.xml entries:"; root "cat /data/data/$p/shared_prefs/prefs.xml 2>/dev/null" | grep -oE '<[a-z]+ name="[^"]+"' | sed -E 's/<([a-z]+) name="([^"]+)"/    \1 \2/' | head -25
+  done
+  echo; echo "===== NEWER SESSION STORE (read-only; paths, sizes, sqlite schema + row counts — never values) ====="
+  # Newer clone builds may keep the native login OUTSIDE files/appData/LocalStorage (e.g. files/datastore), which is why
+  # appStorage.json reads MISSING and clone_signed sees every clone as empty. Find where the login actually lives.
+  local SQ2; SQ2=$(command -v sqlite3 2>/dev/null)
+  for p in "${APPS[@]}"; do
+    echo "--- $p ---"
+    root "b=/data/data/$p
+      echo '  files/ (depth 2 — type size path):'
+      find \"\$b/files\" -maxdepth 2 -printf '    %y %10s %p\n' 2>/dev/null | sed \"s#\$b/##\" | head -60
+      echo '  login-marker files under files/ (name only, never contents):'
+      timeout 25 grep -rlaiE 'Username|AuthToken|ROBLOSECURITY|accountName|\"userId\"' \"\$b/files\" 2>/dev/null --exclude-dir=cache --exclude-dir=code_cache --exclude-dir=http_cache --exclude-dir=rbx-storage | sed \"s#\$b/##\" | head -15
+      echo '  candidate sqlite stores:'
+      for f in \"\$b/files/datastore\"/* \"\$b/files/datastore\" \"\$b/files\"/*.db \"\$b/files\"/*.sqlite*; do
+        [ -f \"\$f\" ] || continue
+        head -c 15 \"\$f\" 2>/dev/null | grep -q 'SQLite format' && echo \"    SQLITE \$(stat -c %s \"\$f\" 2>/dev/null)  \${f##*b/}\" || echo \"    plain  \$(stat -c %s \"\$f\" 2>/dev/null)  \${f##*b/}\"
+      done" 2>/dev/null
+    if [ -n "$SQ2" ]; then
+      while IFS= read -r db; do
+        [ -n "$db" ] || continue
+        root "head -c 15 '$db' 2>/dev/null" | grep -q 'SQLite format' || continue
+        echo "  sqlite ${db##*/}:"
+        root "cp '$db' /data/local/tmp/.dsp 2>/dev/null; chmod 666 /data/local/tmp/.dsp 2>/dev/null" 2>/dev/null
+        "$SQ2" /data/local/tmp/.dsp ".schema" 2>&1 | grep -iE 'CREATE TABLE' | cut -c1-200 | sed 's/^/    /' | head -20
+        local t2
+        for t2 in $("$SQ2" /data/local/tmp/.dsp ".tables" 2>/dev/null); do
+          echo "    $t2: $("$SQ2" /data/local/tmp/.dsp "select count(*) from \"$t2\"" 2>/dev/null) rows"
+        done
+        root "rm -f /data/local/tmp/.dsp" 2>/dev/null
+      done < <(root "for f in /data/data/$p/files/datastore /data/data/$p/files/datastore/* /data/data/$p/files/*.db /data/data/$p/files/*.sqlite*; do [ -f \"\$f\" ] && echo \"\$f\"; done" 2>/dev/null)
+    fi
   done
   echo; echo "===== DELTA KEY WATCHER (state + last 40 events) ====="
   if [ -f "$BASE/.kw" ]; then sed 's/^/  /' "$BASE/.kw" 2>/dev/null; else echo "  (no state yet)"; fi
