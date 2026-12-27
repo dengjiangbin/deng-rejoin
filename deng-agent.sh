@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.27-7"
-AGENT_LABEL="v1.5.6"
+AGENT_VERSION="2026.12.27-8"
+AGENT_LABEL="v1.5.7"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1975,12 +1975,6 @@ has_freeform_feature(){ # the ROM ships the freeform feature (without it, enable
   [ -n "$FREEFORM_FEAT" ] && { [ "$FREEFORM_FEAT" = 1 ]; return; }
   if root "pm list features 2>/dev/null" 2>/dev/null | grep -q 'freeform_window_management'; then FREEFORM_FEAT=1; else FREEFORM_FEAT=0; fi
   [ "$FREEFORM_FEAT" = 1 ]; }
-# Android 10/11: an older build may have switched these two global dev-flags on; they can force a clone to landscape
-# past the user's portrait lock. Turn them back off (only when on; once per boot).
-freeform_off(){ [ -f "$BASE/.fftidy" ] && return 0
-  local a b; a=$(root 'settings get global enable_freeform_support' 2>/dev/null | tr -d '\r'); b=$(root 'settings get global force_resizable_activities' 2>/dev/null | tr -d '\r')
-  { [ "$a" = 1 ] || [ "$b" = 1 ]; } && root 'settings put global enable_freeform_support 0; settings put global force_resizable_activities 0' >/dev/null 2>&1
-  : > "$BASE/.fftidy" 2>/dev/null; return 0; }
 float_on(){ local f; f=$(cfg_get FLOAT 2>/dev/null)
   [ "$f" = 0 ] && return 1
   [ "$f" = 1 ] && return 0
@@ -1989,7 +1983,7 @@ float_on(){ local f; f=$(cfg_get FLOAT 2>/dev/null)
   [ "$(android_sdk)" -ge 31 ] 2>/dev/null && has_freeform_feature; }
 FF_SUP=''
 ff_win(){ # should this clone open as an Android window? Android 12+ ONLY — on 10/11 a window lets the game ignore the portrait lock
-  [ "$(android_sdk)" -ge 31 ] 2>/dev/null || { freeform_off; return 1; }
+  [ "$(android_sdk)" -ge 31 ] 2>/dev/null || return 1
   [ ! -f "$FULLD/$1" ] || return 1
   if [ -z "$FF_SUP" ]; then
     if [ "$(root 'settings get global enable_freeform_support' 2>/dev/null | tr -d '\r')" = 1 ] || has_freeform_feature; then FF_SUP=1
