@@ -51,7 +51,7 @@ verify(){ # returns 0 if TOKEN maps to a valid account
   return 1                         # token invalid/expired
 }
 login(){
-  local u p out code
+  local u p o out code
   say ''; say 'Sign in to your DENG Rejoin account.'
   say "(No account? Create one at $SERVER)"
   while true; do
@@ -59,9 +59,16 @@ login(){
     printf 'Username: '; IFS= read -r u </dev/tty
     printf 'Password: '; IFS= read -r p </dev/tty   # shown while typing: members kept mistyping a password they could not see
     [ -n "$u" ] && [ -n "$p" ] || { say 'Enter username and password.'; continue; }
-    out=$(curl -sS -m 15 -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' \
-          --data-binary "$(jq -nc --arg u "$u" --arg p "$p" '{username:$u,password:$p}')" "$SERVER/api/login" 2>/dev/null)
-    code=${out##*$'\n'}
+    o=''
+    while :; do   # an account with two-step sign-in (2FA) is asked for its app code (or a backup code); an empty line starts over
+      out=$(curl -sS -m 15 -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' \
+            --data-binary "$(jq -nc --arg u "$u" --arg p "$p" --arg o "$o" '{username:$u,password:$p} + (if $o == "" then {} else {otp:$o} end)')" "$SERVER/api/login" 2>/dev/null)
+      code=${out##*$'\n'}
+      [ "$(printf '%s' "${out%$'\n'*}" | jq -r '.need_otp // empty' 2>/dev/null)" = true ] || break
+      [ -z "$o" ] || say "$(printf '%s' "${out%$'\n'*}" | jq -r '.error // empty')"
+      printf '2FA code: '; IFS= read -r o </dev/tty || return 1
+      [ -n "$o" ] || continue 2
+    done
     if [ "$code" = 200 ]; then
       TOKEN=$(printf '%s' "${out%$'\n'*}" | jq -r '.token // empty')
       if [ -n "$TOKEN" ]; then umask 077; printf '%s' "$TOKEN" > "$AUTH"; chmod 600 "$AUTH"; say 'Signed in.'; return 0; fi
