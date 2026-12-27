@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-5"
-AGENT_LABEL="v1.7.5"
+AGENT_VERSION="2026.12.28-6"
+AGENT_LABEL="v1.7.6"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -404,7 +404,7 @@ probe_status(){
   local hl=''
   load_apps; exec_map
   ram_protect_all   # keep the clones safe from the low-memory killer; self-throttles, so calling it each heartbeat is fine
-  local total=${#APPS[@]} run=0 list='' now pkg r mt w x y st age raw ui oom kb of ot ps idl
+  local total=${#APPS[@]} run=0 list='' item='' now pkg r mt w x y st age raw ui oom kb of ot ps idl
   # when the phone last started: a clone whose last sign of life is older than that was never opened since,
   # even if Android started its process in the background after the reboot
   now=$(date +%s); ui=$(( now - $(cut -d. -f1 /proc/uptime 2>/dev/null || echo "$now") ))
@@ -524,7 +524,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="${SD_NAME:-Delta}"; exr=delta;; arceus) exn="${ARX_NAME:-Arceus X}";; esac
     nolua "$pkg" && exn='Roblox'   # the plain Roblox app: watched by its app only   # name on the sticker (the real executor); shared Delta reports as delta
     hl+="$pkg $bst $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --argjson fw "$(win_bad "$pkg" && echo true || echo false)" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" --argjson own "$([ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $fw then {fw:true} else {} end) + (if $own then {own:true} else {} end) + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)')','
+    item=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --argjson fw "$(win_bad "$pkg" && echo true || echo false)" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" --argjson own "$([ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $fw then {fw:true} else {} end) + (if $own then {own:true} else {} end) + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)'); [ -z "$item" ] || list+="$item,"   # one clone that fails is left out, never the whole report
   done <<< "$raw"
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
@@ -590,7 +590,7 @@ prep_pct(){ local ps start tot e; ps=$(cat "$STEPD/ps/$1" 2>/dev/null); start=${
   e=$(( $(date +%s) - start )); [ "$e" -ge 0 ] || e=0
   local pct=$(( 1 + 98 * (e * 4) / (e * 4 + tot) )); [ "$pct" -lt 99 ] || pct=99; echo "$pct"; }
 # a clone being prepared is uninstalled for a few seconds: it stays in the list meanwhile
-step_prepping(){ local f k a; for f in "$BASE/step"/com.*; do [ -f "$f" ] || continue; read -r k a _ < "$f" 2>/dev/null; [ "$k" = prep ] && kill -0 "$a" 2>/dev/null && printf '%s\n' "${f##*/}"; done; true; }
+step_prepping(){ local f k='' a=''; for f in "$BASE/step"/com.*; do [ -f "$f" ] || continue; read -r k a _ < "$f" 2>/dev/null; [ "$k" = prep ] && kill -0 "$a" 2>/dev/null && printf '%s\n' "${f##*/}"; done; true; }
 # pkg, state so far, running -> sets STEP_ST (prep / cookie / queue / fail, or empty) and STEP_X ("45", "2/3")
 step_of(){ local k='' a='' b='' c='' d='' e=''; STEP_ST=''; STEP_X=''
   [ -f "$STEPD/$1" ] && read -r k a b c d e < "$STEPD/$1" 2>/dev/null
@@ -1332,7 +1332,7 @@ kw_tick(){ local now ph P since p q ps age o R gk vt v rest u hold='' any='' sd=
     return 0; fi
   ps=$(hfield "$P" 4); [[ "$ps" =~ ^[0-9]+$ ]] || ps=$now; o=$(kw_num pstart); [ "$o" -gt "$ps" ] && age=$((now - o)) || age=$((now - ps))
   [ "$(kw_get nudgeps)" = "$ps" ] || kw_set nudgeps="$ps" nudges=0
-  if [ -f "$KWL" ]; then read -r vt v rest < "$KWL"
+  if [ -f "$KWL" ]; then vt='' v='' rest=''; read -r vt v rest 2>/dev/null < "$KWL"
     if [[ "$vt" =~ ^[0-9]+$ ]] && [ "$vt" -gt "$(kw_num lookseen)" ]; then kw_set lookseen="$vt"
       gk=$(kw_num gk)
       if [ "$v" = key ]; then gk=$((gk+1)); else gk=0; fi; kw_set gk="$gk"
@@ -1707,8 +1707,9 @@ door_refresh(){ local p="$1" rev ap carries
 # Clones DENG rebuilt on Dec 25-27 got AppCloner's floating window switched on below Android 12 too: it cannot be selected
 # there and ignores the portrait lock. Such a clone has a patched floating file inside, unlike its clean original.
 # True only for those; the answer is kept per installed app, so after the fix it is never true again.
-win_bad(){ local p="$1" D="$BASE/door" ap was='' v='' sdk; sdk=$(android_sdk); [ "$sdk" -gt 0 ] && [ "$sdk" -lt 31 ] || return 1
+win_bad(){ local p="$1" D="$BASE/door" ap was='' v='' sdk
   [ -s "$D/inj/$p" ] && [ -s "$D/orig/$p.apk" ] && [ -s "$D/deng.jks" ] || return 1
+  sdk=$(android_sdk); [ "$sdk" -gt 0 ] && [ "$sdk" -lt 31 ] || return 1
   ap=$(cat "$D/inj/$p"); { read -r was; read -r v; } 2>/dev/null < "$D/inj/$p.win"
   if [ "$was" != "$ap" ]; then
     v=$(python3 -c 'import sys,zipfile
@@ -1925,7 +1926,7 @@ clone_signout(){ local p="$1"; allowed "$p" || return 0; root "am force-stop $(f
   # wipe the native session so the clone reads as empty; a fresh account is then injected and signed in
   root "rm -f '/data/data/$p/files/appData/LocalStorage/appStorage.json' '/data/data/$p/shared_prefs/WebViewCookieHandlerNativeStorage.xml' '/data/data/$p/shared_prefs/coreinit.xml'; rm -rf '/data/data/$p/app_webview/Default/Cookies' '/data/data/$p/app_webview/Default/Cookies-journal' 2>/dev/null; true" >/dev/null 2>&1
   rm -f "$BASE/.acct/$p"   # this account is swapped out on purpose: it is not put back
-  SIGNED_T[$p]=0; }
+  sfail_clear "$p"; SIGNED_T[$p]=0; }
 bank_locked(){ local lf="$BASE/.autosignin.lk" h; h=$(cat "$lf" 2>/dev/null); [[ "$h" =~ ^[0-9]+$ ]] && kill -0 "$h" 2>/dev/null; }
 bank_signin_bg(){ local reason="$1"; bank_locked && return 0
   ( echo $BASHPID > "$BASE/.autosignin.lk"; say "$reason"
@@ -1939,7 +1940,7 @@ sfail_out(){ [ "$(sfail_n "$1")" -ge "$SFAIL_MAX" ]; }
 sfail_add(){ local n; n=$(($(sfail_n "$1") + 1)); mkdir -p "$BASE/.sfail"; printf '%s %s 0\n' "$n" "$AGENT_VERSION" > "$BASE/.sfail/$1"
   [ "$n" -lt "$SFAIL_MAX" ] || echo "${1##*.}: no account got in after $n rounds, not tried again until the next Start"; }
 sfail_clear(){ rm -f "$BASE/.sfail/$1"; }
-sfail_tell(){ local f n v t l='' fs=(); for f in "$BASE"/.sfail/*; do [ -f "$f" ] || continue; read -r n v t < "$f"
+sfail_tell(){ local HTTP='' RESP='' f n='' v='' t='' l='' fs=(); for f in "$BASE"/.sfail/*; do [ -f "$f" ] || continue; read -r n v t < "$f"
     sfail_out "${f##*/}" && [ "$t" = 0 ] && { fs+=("$f"); l="$l ${f##*/}"; }; done
   [ -n "$l" ] || return 1
   api POST /api/device/signin-stuck "$(jq -nc --arg l "${l# }" '{clones:($l|split(" "))}')"   # not taken (server busy or older): asked again next time
@@ -2041,7 +2042,8 @@ cookie_restore_auto(){ local BANK_OUT=0
 flog(){ printf '[%s] [float] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/agent.log" 2>/dev/null; }
 ANDROID_SDK=""
 android_sdk(){ [ -n "$ANDROID_SDK" ] && { printf '%s' "$ANDROID_SDK"; return; }
-  ANDROID_SDK=$(root "getprop ro.build.version.sdk" 2>/dev/null | tr -cd '0-9'); [ -n "$ANDROID_SDK" ] || ANDROID_SDK=0; printf '%s' "$ANDROID_SDK"; }
+  local v; v=$(getprop ro.build.version.sdk 2>/dev/null | tr -cd '0-9'); [ -n "$v" ] || v=$(root "getprop ro.build.version.sdk" 2>/dev/null </dev/null | tr -cd '0-9')
+  ANDROID_SDK=$v; printf '%s' "${v:-0}"; }   # not known: 0 this time, asked again next time
 is_a12(){ case "$(android_sdk)" in 31|32) return 0;; esac; return 1; }   # 12.0 and 12L
 FREEFORM_FEAT=""
 has_freeform_feature(){ # the ROM ships the freeform feature (without it, enable_freeform_support=1 at boot is enough: seen on the S21 cloud phones)
@@ -2377,7 +2379,7 @@ scan_users(){ local raw pkg u
   while read -r pkg u; do [[ -n "$pkg" && "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] && RBX[$pkg]=$u; done <<< "$raw"
   # an account is being signed in: Roblox's files still name the old one until the new sign-in is through, so the card shows
   # the new account from the start (15 min at most, dropped as soon as the app names it itself)
-  local a an at; for a in "$ASD"/*; do [ -f "$a" ] || continue; pkg=${a##*/}; read -r an at < "$a" 2>/dev/null
+  local a an='' at=''; for a in "$ASD"/*; do [ -f "$a" ] || continue; pkg=${a##*/}; read -r an at < "$a" 2>/dev/null
     if [[ ! "$an" =~ ^[A-Za-z0-9_]{3,20}$ || ! "$at" =~ ^[0-9]+$ ]] || [ $(( $(date +%s) - at )) -gt 900 ] || [ "${RBX[$pkg]:-}" = "$an" ]; then rm -f "$a"; else RBX[$pkg]=$an; fi; done
   local f="${C616_CFG%/*}/rbx_users"; mkdir -p "${f%/*}"
   { for pkg in "${!RBX[@]}"; do printf '%s %s\n' "$pkg" "${RBX[$pkg]}"; done; } > "$f.$$" && { cmp -s "$f.$$" "$f" && rm -f "$f.$$" || mv -f "$f.$$" "$f"; }
@@ -2870,7 +2872,7 @@ inv_upload(){
 CAP_RE='captcha|arkose|funcaptcha|rblx-challenge'
 CAP_EV="$BASE/.captcha_ev"; CAPD="$BASE/.cap"
 cap_check(){
-  local pkg="$1" since="$2" now hit c found s0 f; now=$(date +%s)
+  local pkg="$1" since="$2" now hit c='' found='' s0='' f; now=$(date +%s)
   allowed "$pkg" || return 1
   [[ "$since" =~ ^[0-9]+$ ]] || since=$((now - 1800))   # no process start time: only a log written in the last 30 min counts
   f="$CAPD/$pkg"
@@ -2978,7 +2980,7 @@ acct_ask(){ local ck r code body m mc what till; ACCT=''; ACCT_RAW=''
   what=$(jq -r '.punishmentTypeDescription // empty' <<<"$m" 2>/dev/null | tr -cd 'A-Za-z0-9 ._-' | cut -c1-40); till=$(jq -r '.endDate // empty' <<<"$m" 2>/dev/null | tr -cd '0-9TZ:.-' | cut -c1-30)
   [ -n "$what" ] && ACCT="ban|$what|$till" || ACCT=lock; return 0; }
 face_check(){
-  local pkg="$1" since="$2" now hit c found s0 f; now=$(date +%s)
+  local pkg="$1" since="$2" now hit c='' found='' s0='' f; now=$(date +%s)
   allowed "$pkg" || return 1
   [[ "$since" =~ ^[0-9]+$ ]] || since=$((now - 1800))
   f="$FACED/$pkg"
@@ -3458,7 +3460,7 @@ worker(){
 # A command that has run for 30 minutes is stuck (a hung su, a frozen app): end it and start a fresh worker,
 # so the commands after it are not held up for good.
 tree_of(){ local c; for c in $(pgrep -P "$1" 2>/dev/null); do tree_of "$c"; done; echo "$1"; }   # a process and everything under it
-worker_guard(){ local t wid wact
+worker_guard(){ local t='' wid='' wact=''
   [ -f "$BASE/.wbusy" ] || return 0
   read -r t wid wact < "$BASE/.wbusy" 2>/dev/null; [[ "$t" =~ ^[0-9]+$ ]] || { rm -f "$BASE/.wbusy"; return 0; }
   [ $(( $(date +%s) - t )) -gt 1800 ] || return 0
@@ -3632,6 +3634,7 @@ loop(){
   # commands already taken before a restart (an update restarts the agent): never run twice
   local sid; while read -r sid; do [ -n "$sid" ] && SENT[$sid]=1; done < <(tail -n 100 "$BASE/taken_ids" 2>/dev/null)
   local tick=0 st body rev c id
+  android_sdk >/dev/null   # asked once, here: the reports run in subshells, which cannot remember it
   load_apps; hb_install
   for p in "${APPS[@]}"; do nolua "$p" || door_grant "$p"; done   # every clone gets All Files Access at agent startup, before any launch
   agent_watchdog

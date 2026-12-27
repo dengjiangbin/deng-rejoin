@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# "Perbaiki jendela" with the agent's real code (win_fix, door_inject, door_build): updates in place, never uninstalls.
+A="${1:-$(dirname "$0")/../deng-agent.sh}"; T=$(mktemp -d); export HOME=$T T; mkdir -p "$T/.code616" "$T/.deng-rejoin/door/inj" "$T/.deng-rejoin/door/orig" "$T/bin"
+D=$T/.deng-rejoin/door; P=com.moons.litesd; export P D; F=0
+mk(){ python3 -c 'import sys,zipfile
+z=zipfile.ZipFile(sys.argv[1],"w"); z.writestr("assets/natives_sec_blob.dat",sys.argv[2])' "$@"; }
+mk "$T/app1.apk" patched; mk "$T/app2.apk" clean; mk "$D/orig/$P.apk" clean; echo k > "$D/deng.jks"; echo "$T/app1.apk" > "$D/inj/$P"; echo "$T/app1.apk" > "$T/cur"
+st=$T/data/$P/files/appData/LocalStorage; mkdir -p "$st"; echo '{"Username":"Bob_1"}' > "$st/appStorage.json"
+cat > "$T/bin/su" <<'S'
+#!/usr/bin/env bash
+c="$2"; echo "$c" | tr '\n' ' ' | cut -c1-300 >> "$T/su.log"
+case "$c" in *"pm uninstall"*) rm -f "$T/data/$P/files/appData/LocalStorage/appStorage.json"; echo gone > "$T/cur";;
+ *"pm install"*) if [ -f "$T/refuse" ]; then echo "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]"; else echo "$T/app2.apk" > "$T/cur"; echo Success; fi;;
+ *"pm list packages"*) echo "package:$P";; *getprop*sdk*) echo 29;; *"pm path"*) echo "package:$(cat "$T/cur")";; *pidof*) echo 77;;
+ *) bash -c "${c//\/data\/data/$T/data}" 2>/dev/null;; esac
+S
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/keytool"
+printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = --out ] && echo signed > "$2"; shift; done\n' > "$T/bin/apksigner"
+printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && echo "import sys; open(sys.argv[2],\\"w\\").write(\\"x\\"); open(\\"$T/args\\",\\"w\\").write(sys.argv[6])" > "$2"; shift; done\n' > "$T/bin/curl"
+chmod +x "$T"/bin/*; export PATH="$T/bin:$PATH"
+head -n $(( $(grep -n '^loop(){' "$A" | cut -d: -f1) - 1 )) "$A" > "$T/a.sh"; . "$T/a.sh" >/dev/null 2>&1 </dev/null
+load_apps; bank_live(){ echo bank >> "$T/ev"; }; want_url(){ echo roblox://x; }; rejoin_one(){ echo rejoin >> "$T/ev"; }; sleep(){ :; }
+ok(){ if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2] want [$3]"; F=1; fi; }
+who(){ jq -r .Username "$st/appStorage.json" 2>/dev/null || echo NONE; }; un(){ grep -c 'pm uninstall' "$T/su.log"; }; btn(){ win_bad "$P" && echo show || echo hide; }
+: > "$T/su.log"; : > "$T/ev"; ok "button shows" "$(btn)" show
+: > "$T/refuse"; o=$(win_fix "$P" 2>"$T/err"); ok "Android refuses: error, nothing changed" "$? $(un) $(who) $(cat "$T/cur") $(btn)" "1 0 Bob_1 $T/app1.apk show"
+rm -f "$T/refuse"; : > "$T/ev"; o=$(win_fix "$P" 2>>"$T/err"); ok "fixed: no uninstall, still signed in, button gone" "$? $(un) $(who) $(btn)" "0 0 Bob_1 hide"
+ok "account saved first, then back in the game" "$(tr '\n' ' ' < "$T/ev")" "bank rejoin "; ok "floating off in the new build" "$(cat "$T/args")" off
+ok "no strict-mode errors" "$(grep -c 'unbound\|integer expression' "$T/err")" 0; [ $F = 0 ] || tail -5 "$T/err" "$T/.deng-rejoin/agent.log"
+exit $F
