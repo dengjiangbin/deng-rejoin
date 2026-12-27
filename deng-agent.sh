@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.27-9"
-AGENT_LABEL="v1.5.8"
+AGENT_VERSION="2026.12.27-10"
+AGENT_LABEL="v1.5.9"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1668,25 +1668,34 @@ door_stale(){ local p="$1" r
 bank_live(){ [ "$(cfg_num AUTOBANK 1)" = 1 ] || return 0; is_clone "$1" || return 0
   [ "$(clone_signed "$1")" = true ] || return 0; local r; r=$(capture_one "$1" 2>/dev/null | tr '\n' ' ' | cut -c1-120)
   dlog "pre-rebuild bank ${1##*.}: ${r:-no cookie}"; }
-door_refresh(){ local p="$1" sdk rev ap
+door_refresh(){ local p="$1" sdk rev ap carries
   [ "$(cfg_num INJECT 1)" = 1 ] || return 0
   is_clone "$p" || return 0
-  # Missing Door → inject it (needed for sign-in). This is the only case where we touch a clone that isn't already injected.
+  # Missing Door → inject it (needed for sign-in on EVERY Android version — this part never changes). Only case where we
+  # touch a clone that isn't already injected.
   door_injected "$p" || { bank_live "$p"; door_inject "$p" >/dev/null 2>&1; return 0; }
-  # Already injected: NEVER reinstall a working, signed-in clone unless rebuilding actually buys something. The only reason
-  # to rebuild is the A12 floating fix — and that only matters if this clone ACTUALLY carries AppCloner's floating runtime
-  # (assets/natives_sec_blob.dat). Clones cloned without "Floating app" have nothing to float, so reinstalling them would
-  # just sign them out for nothing (the litesc churn). Gate on it, and stamp rev so we don't re-check every Start.
-  sdk=$(android_sdk); [ "${sdk:-0}" -ge 31 ] 2>/dev/null || { printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$p.rev" 2>/dev/null; return 0; }
-  rev=$(cat "$BASE/door/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -ge "$INJECTOR_REV" ] 2>/dev/null && return 0
-  [ -s "$BASE/door/orig/$p.apk" ] || { printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$p.rev" 2>/dev/null; return 0; }
-  ap=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1)
-  if [ -z "$ap" ] || ! root "unzip -l '$ap' 2>/dev/null | grep -q 'natives_sec_blob\.dat'" 2>/dev/null; then
-    printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$p.rev" 2>/dev/null; return 0   # no floating runtime → nothing to fix; mark current, don't reinstall
+  sdk=$(android_sdk)
+  # Does the installed clone actually carry AppCloner's floating runtime (assets/natives_sec_blob.dat)? A clone cloned
+  # without "Floating app" has nothing to change, so a signed-in clone is never reinstalled for nothing.
+  ap=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1); carries=0
+  [ -n "$ap" ] && root "unzip -l '$ap' 2>/dev/null | grep -q 'natives_sec_blob\.dat'" 2>/dev/null && carries=1
+  if [ "${sdk:-0}" -ge 31 ] 2>/dev/null; then
+    # Android 12+: keep floating ON; rebuild only when THIS agent's injector is newer than the clone's door.
+    rev=$(cat "$BASE/door/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -ge "$INJECTOR_REV" ] 2>/dev/null && return 0
+    { [ "$carries" = 1 ] && [ -s "$BASE/door/orig/$p.apk" ]; } || { printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$p.rev" 2>/dev/null; return 0; }
+    dlog "${p##*.}: A12 floating clone — rebuilding to injector rev $INJECTOR_REV before launch…"
+    echo "${p##*.}: updating clone to the floating build (a few min), then signing back in…"
+    bank_live "$p"; door_inject "$p" 1 >/dev/null 2>&1; return 0
   fi
-  dlog "${p##*.}: A12 floating clone — rebuilding to injector rev $INJECTOR_REV before launch…"
-  echo "${p##*.}: updating clone to the floating build (a few min), then signing back in…"
-  bank_live "$p"; door_inject "$p" 1 >/dev/null 2>&1; }
+  # Below Android 12: floating must be OFF (a floating window there can't be tapped to select, and can force landscape past a
+  # portrait lock). One-time: a clone that still carries floating is rebuilt with it neutered, then marked so a signed-in
+  # clone is never reinstalled again. Sign-in itself is unchanged.
+  [ -f "$BASE/door/inj/$p.flt0" ] && return 0
+  [ "$carries" = 1 ] || { : > "$BASE/door/inj/$p.flt0" 2>/dev/null; return 0; }   # nothing floating → nothing to do, mark done
+  [ -s "$BASE/door/orig/$p.apk" ] || return 0   # floats but no clean copy to rebuild from → leave it, try again on a later Start (never falsely mark done)
+  dlog "${p##*.}: turning floating off (not needed below Android 12) — rebuilding, then signing back in…"
+  echo "${p##*.}: updating the clone (a few min), then signing back in…"
+  bank_live "$p"; door_inject "$p" 1 >/dev/null 2>&1 && : > "$BASE/door/inj/$p.flt0" 2>/dev/null; return 0; }
 
 door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); still need keytool+apksigner to sign
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
@@ -1716,7 +1725,8 @@ door_inject(){ local lk="$BASE/door/inj.lk" h rc k=''; mkdir -p "$BASE/door"
   if [ "$k" = prep ]; then if [ $rc = 0 ]; then step_off "$1"; else step_put "$1" fail "$(date +%s)"; fi; fi
   return $rc; }
 door_build(){
-  local pkg="$1" force="${2:-0}" D="$BASE/door" W="$BASE/door/w-inj" uid; uid=$(id -u)
+  local pkg="$1" force="${2:-0}" D="$BASE/door" W="$BASE/door/w-inj" uid fmode; uid=$(id -u)
+  fmode=off; [ "$(android_sdk)" -ge 31 ] 2>/dev/null && fmode=fix   # AppCloner floating: kept ON only on Android 12+, neutered below that
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
   # W = this function's OWN scratch dir for the volatile in/out/signed apks, separate from door_bake's, so the two can
@@ -1757,7 +1767,7 @@ door_build(){
   fi
   [ -s "$W/in.apk" ] || { dlog "${pkg##*.}: apk pull failed"; echo fail; return 1; }
   step_prep "$pkg" build 20 60 12
-  python3 "$D/dengject.py" "$W/in.apk" "$W/out.apk" "$D/door.dex" "$pkg" "$D" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
+  python3 "$D/dengject.py" "$W/in.apk" "$W/out.apk" "$D/door.dex" "$pkg" "$D" "$fmode" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
   [ -s "$W/out.apk" ] || { dlog "${pkg##*.}: injected apk missing"; echo fail; return 1; }
   if [ ! -f "$D/deng.jks" ]; then
     keytool -genkeypair -keystore "$D/deng.jks" -storepass dengrejoin -keypass dengrejoin -alias deng -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=DENG' >>"$BASE/agent.log" 2>&1
@@ -1850,7 +1860,8 @@ door_bake(){
   for p in "${list[@]}"; do door_injected "$p" && continue; dest="/storage/emulated/0/Download/${p##*.}-door.apk"; root "[ -e '$dest' ]" 2>/dev/null && continue; need=1; break; done
   [ "$need" = 1 ] || { echo 'all selected packages already baked or prepared'; return 0; }
   door_tools_lite || { echo 'tool setup failed (need python)'; return 1; }
-  local D="$BASE/door" W="$BASE/door/w-bake" uid; uid=$(id -u); mkdir -p "$D" "$W"   # W: bake's own scratch dir (see door_inject)
+  local D="$BASE/door" W="$BASE/door/w-bake" uid fmode; uid=$(id -u); mkdir -p "$D" "$W"   # W: bake's own scratch dir (see door_inject)
+  fmode=off; [ "$(android_sdk)" -ge 31 ] 2>/dev/null && fmode=fix   # floating neutered below Android 12 in baked clones too
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { echo 'fetch dengject.py failed'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { echo 'fetch door dex failed'; return 1; }
   [ -s "$D/baksmali.jar" ] || curl -fsSL -m 180 "$DOOR_RAW/tools/baksmali.jar" -o "$D/baksmali.jar" 2>/dev/null || { echo 'fetch baksmali failed'; return 1; }
@@ -1864,7 +1875,7 @@ door_bake(){
     ap=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1); [ -n "$ap" ] || { fail=$((fail+1)); continue; }
     root "cp '$ap' '$W/in.apk'; chown $uid:$uid '$W/in.apk' 2>/dev/null; chmod 644 '$W/in.apk'; restorecon '$W/in.apk' 2>/dev/null; true" >/dev/null 2>&1
     [ -s "$W/in.apk" ] || { fail=$((fail+1)); continue; }
-    python3 -I "$D/dengject.py" "$W/in.apk" "$W/out.apk" "$D/door.dex" "$p" "$D" >>"$BASE/agent.log" 2>&1 && [ -s "$W/out.apk" ] || { fail=$((fail+1)); rm -f "$W/in.apk" "$W/out.apk"; continue; }
+    python3 -I "$D/dengject.py" "$W/in.apk" "$W/out.apk" "$D/door.dex" "$p" "$D" "$fmode" >>"$BASE/agent.log" 2>&1 && [ -s "$W/out.apk" ] || { fail=$((fail+1)); rm -f "$W/in.apk" "$W/out.apk"; continue; }
     dest="/storage/emulated/0/Download/${p##*.}-door.apk"
     root "cp '$W/out.apk' '$dest'; chmod 644 '$dest'; am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$dest' >/dev/null 2>&1; true" >/dev/null 2>&1
     rm -f "$W/in.apk" "$W/out.apk"; n=$((n+1))

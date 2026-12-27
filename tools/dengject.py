@@ -342,7 +342,7 @@ def _patch_assets_dex(dex_bytes, tools_dir, work):
                     stdout=open(_os.path.join(work, "sm.log"), "w"), stderr=_sub.STDOUT)
     return open(outdex, "rb").read()
 
-def build(in_apk, out_apk, dex_path, pkg, tools_dir=None):
+def build(in_apk, out_apk, dex_path, pkg, tools_dir=None, floating="fix"):
     # already injected? our helper class descriptor (dex stores it slash-form, e.g. Lcom/moons/core/InitProvider;) is in
     # one of the dexes — the helper dex and the hooked onCreate both carry it. Guards against a double-hook on re-inject.
     hook_desc = ("L" + HOOK_CLASS.replace('.', '/') + ";").encode()
@@ -402,7 +402,8 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None):
 
     # Prefer FIXING floating (keep it on) over neutering it. If this yields patched asset bytes, we leave the floating gate
     # in DefaultProvider untouched; otherwise we fall back to the neuter below so the clone still runs (floating off).
-    float_fix = fix_floating_asset(in_apk, tools_dir, work)
+    # floating="off" (below Android 12): never keep AppCloner floating on — always neuter, so clones open full-screen
+    float_fix = fix_floating_asset(in_apk, tools_dir, work) if floating != "off" else None
     defloated = False; floated_fixed = False
     srczip = zipfile.ZipFile(in_apk)
     for zi, data in entries:
@@ -443,7 +444,8 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None):
 
 if __name__ == "__main__":
     # <in.apk> <out.apk> <helper.dex> <package> [tools_dir with baksmali.jar/smali.jar]
-    if len(sys.argv) not in (5, 6):
-        print("usage: dengject.py <in.apk> <out.apk> <helper.dex> <package> [tools_dir]"); sys.exit(1)
-    td = sys.argv[5] if len(sys.argv) == 6 else None
-    sys.exit(build(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], td))
+    if len(sys.argv) not in (5, 6, 7):
+        print("usage: dengject.py <in.apk> <out.apk> <helper.dex> <package> [tools_dir] [floating:fix|off]"); sys.exit(1)
+    td = sys.argv[5] if len(sys.argv) >= 6 and sys.argv[5] else None
+    fm = sys.argv[6] if len(sys.argv) == 7 else "fix"
+    sys.exit(build(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], td, fm))
