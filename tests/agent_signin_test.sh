@@ -6,7 +6,7 @@ declare -A SIGNED_T SIGNED_V DOORJ_T INJ CK REST
 cut_fn(){ awk -v a="$1(){" -v b="$2" 'index($0,a)==1{p=1} p&&index($0,b)==1{exit} p{print}' "$A"; }
 eval "$(cut_fn clone_signed '# Optimize Device')"
 eval "$(cut_fn door_keep 'door_refresh(){')"
-eval "$(cut_fn door_refresh 'door_tools(){')"
+eval "$(cut_fn door_refresh 'door_tools(){')"; eval "$(cut_fn is_a12 'FREEFORM_FEAT=')"
 eval "$(cut_fn door_inject 'door_build(){')"
 AGENT_VERSION=T1; eval "$(cut_fn sfail_n 'sfail_out(){')"; SFAIL_MAX=3; eval "$(cut_fn sfail_out 'SIGNOUT_HEAL_AT=0')"
 eval "$(cut_fn signout_heal 'cap_cookie_swap(){')"; SIGNOUT_HEAL_AT=0
@@ -25,10 +25,11 @@ mkdir -p "$BASE/door/orig" "$BASE/door/inj" "$BASE/.acct"; echo x > "$BASE/door/
 try(){ rm -f "$BASE/built" "$BASE/door/inj/a.flt0" "$BASE/door/inj/a.rev"; door_refresh a >/dev/null; [ -f "$BASE/built" ] && echo reinstall || echo keep; }
 forget(){ rm -f "$BASE/.acct/a" "$BASE/.acct/b" "$BASE/.acct/c"; }
 IN='{"Username":"Bob_1"}'; OUT='{"CredentialValue":"x"}'
-for SDK in 29 34; do for I in 0 1; do T="A$SDK rebuilt=$I"; CK[a]=; INJ[a]=$I
+for SDK in 29 31 32 33 35; do for I in 0 1; do T="A$SDK rebuilt=$I"; CK[a]=; INJ[a]=$I
+  OUTW=reinstall; [ $I = 0 ] || is_a12 || OUTW=keep   # already has the sign-in part: only Android 12 is rebuilt for windows
   st a "$IN";      ok "$T signed in" "$(try)" keep
-  st a "$OUT";     ok "$T signed out" "$(try)" reinstall
-  st a none;       ok "$T never opened" "$(try)" reinstall
+  st a "$OUT";     ok "$T signed out" "$(try)" "$OUTW"
+  st a none;       ok "$T never opened" "$(try)" "$OUTW"
   st a '{"Usern';  ok "$T half-written file" "$(try)" keep
   st a "$OUT"; ROOTFAIL=1; ok "$T root not answering" "$(try)" keep; ROOTFAIL=; done; done
 SDK=29; INJ[a]=0; st a none
@@ -69,4 +70,20 @@ REST=(); round; round; ok "in at last: counter gone" "$(ls "$BASE/.sfail" | tr -
 BANK=(); sfail_clear a; for i in 1 2 3 4; do round; done; ok "an empty bank is not a failed clone" "$(sfail_n a)" 0
 BANK=(10:carl 9:Ann 8:dee 7:Bob_1); REST=([carl]=1 [Ann]=1 [dee]=1 [Bob_1]=1); for i in 1 2 3; do round; done; ok "given up" "$(sfail_n a)" 3
 SIGNOUT_HEAL_AT=0; signout_heal '{"list":[{"pkg":"a","state":"ingame"}]}'; ok "signed in by hand and playing: counter gone" "$(sfail_n a)" 0
+# the window button: only for clones with the patched floating file, below Android 12, and gone after the fix
+D=$BASE/door; mkz(){ python3 -c 'import sys,zipfile
+z=zipfile.ZipFile(sys.argv[1],"w"); z.writestr("x","1")
+if len(sys.argv)>2: z.writestr("assets/natives_sec_blob.dat",sys.argv[2])' "$@"; }
+mkz "$D/orig/a.apk" clean; mkz "$BASE/bad.apk" patched; mkz "$BASE/good.apk" clean; mkz "$BASE/plain.apk"; echo k > "$D/deng.jks"
+app(){ echo "$BASE/$1.apk" > "$D/inj/a"; }; bad(){ win_bad a && echo show || echo hide; }
+app bad; for x in 29:show 28:show 31:hide 33:hide 0:hide; do SDK=${x%:*}; ok "button, A$SDK problem clone" "$(bad)" "${x#*:}"; done; SDK=29
+app good; ok "button, healthy rebuilt clone" "$(bad)" hide; app plain; ok "button, clone without floating" "$(bad)" hide
+app bad; mv "$D/deng.jks" "$D/k"; ok "button, DENG key gone (no safe update)" "$(bad)" hide; mv "$D/k" "$D/deng.jks"
+want_url(){ echo url; }; rejoin_one(){ echo rejoin >> "$BASE/w"; }; open_one(){ echo open >> "$BASE/w"; }
+door_build(){ echo "upd=$WIN_UPD" >> "$BASE/w"; [ "$BR" = 0 ] && app good; return $BR; }
+st a "$IN"; INJ[a]=1; BR=1; rm -f "$BASE/w"; win_fix a >/dev/null; ok "update refused: reported, button stays" "$? $(bad) $(cat "$BASE/w")" "1 show upd=1"
+root(){ case "$1" in *pidof*) echo 5;; *) c=${1//\/data\/data/$DATA_ROOT}; bash -c "$c";; esac; }
+BR=0; rm -f "$BASE/w"; win_fix a >/dev/null; ok "fixed: updated in place, back in the game, button gone" "$? $(bad) $(tr '\n' ' ' < "$BASE/w")" "0 hide upd=1 rejoin "
+win_fix a >/dev/null; ok "a second press does nothing" "$?" 1
+ok "still signed in after it" "$(SIGNED_T=(); clone_signed a)" true
 exit $F

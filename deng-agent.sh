@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-3"
-AGENT_LABEL="v1.7.3"
+AGENT_VERSION="2026.12.28-4"
+AGENT_LABEL="v1.7.4"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -524,7 +524,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="${SD_NAME:-Delta}"; exr=delta;; arceus) exn="${ARX_NAME:-Arceus X}";; esac
     nolua "$pkg" && exn='Roblox'   # the plain Roblox app: watched by its app only   # name on the sticker (the real executor); shared Delta reports as delta
     hl+="$pkg $bst $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
-    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" --argjson own "$([ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $own then {own:true} else {} end) + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)')','
+    list+=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --argjson fw "$(win_bad "$pkg" && echo true || echo false)" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" --argjson own "$([ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $fw then {fw:true} else {} end) + (if $own then {own:true} else {} end) + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)')','
   done <<< "$raw"
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
@@ -1684,35 +1684,46 @@ door_keep(){ local p="$1" f="/data/data/$1" t ck rc; WHO=''
   ck=$(ps_clone_cookie "$p") || return 1
   [ "${#ck}" -gt 50 ] || return 1
   cookie_who "$ck"; rc=$?; [ "$rc" != 2 ]; }
-door_refresh(){ local p="$1" sdk rev ap carries
+door_refresh(){ local p="$1" rev ap carries
   [ "$(cfg_num INJECT 1)" = 1 ] || return 0
   is_clone "$p" || return 0
   door_keep "$p" && { door_injected "$p" || dlog "${p##*.}: an account is signed in, clone left as it is"; return 0; }
   # Missing Door → inject it (needed for sign-in on EVERY Android version — this part never changes). Only case where we
   # touch a clone that isn't already injected.
   door_injected "$p" || { bank_live "$p"; door_inject "$p" >/dev/null 2>&1; return 0; }
-  sdk=$(android_sdk)
+  # A rebuild for the windows: Android 12 only (owner, Dec 28). 13 and newer open clones in Android's own windows, 11 and
+  # older need nothing; both are never reinstalled for it.
+  is_a12 || return 0
   # Does the installed clone actually carry AppCloner's floating runtime (assets/natives_sec_blob.dat)? A clone cloned
-  # without "Floating app" has nothing to change, so a signed-in clone is never reinstalled for nothing.
+  # without "Floating app" has nothing to change, so it is never reinstalled for nothing.
   ap=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1); carries=0
   [ -n "$ap" ] && root "unzip -l '$ap' 2>/dev/null | grep -q 'natives_sec_blob\.dat'" 2>/dev/null && carries=1
-  if [ "${sdk:-0}" -ge 31 ] 2>/dev/null; then
-    # Android 12+: keep floating ON; rebuild only when THIS agent's injector is newer than the clone's door.
-    rev=$(cat "$BASE/door/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -ge "$INJECTOR_REV" ] 2>/dev/null && return 0
-    { [ "$carries" = 1 ] && [ -s "$BASE/door/orig/$p.apk" ]; } || { printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$p.rev" 2>/dev/null; return 0; }
-    dlog "${p##*.}: A12 floating clone — rebuilding to injector rev $INJECTOR_REV before launch…"
-    echo "${p##*.}: updating clone to the floating build (a few min), then signing back in…"
-    bank_live "$p"; door_inject "$p" 1 >/dev/null 2>&1; return 0
-  fi
-  # Below Android 12: floating must be OFF (a floating window there can't be tapped to select, and can force landscape past a
-  # portrait lock). One-time: a clone that still carries floating is rebuilt with it neutered, then marked so a signed-in
-  # clone is never reinstalled again. Sign-in itself is unchanged.
-  [ -f "$BASE/door/inj/$p.flt0" ] && return 0
-  [ "$carries" = 1 ] || { : > "$BASE/door/inj/$p.flt0" 2>/dev/null; return 0; }   # nothing floating → nothing to do, mark done
-  [ -s "$BASE/door/orig/$p.apk" ] || return 0   # floats but no clean copy to rebuild from → leave it, try again on a later Start (never falsely mark done)
-  dlog "${p##*.}: turning floating off (not needed below Android 12) — rebuilding, then signing back in…"
-  echo "${p##*.}: updating the clone (a few min), then signing back in…"
-  bank_live "$p"; door_inject "$p" 1 >/dev/null 2>&1 && : > "$BASE/door/inj/$p.flt0" 2>/dev/null; return 0; }
+  # rebuild only when THIS agent's injector is newer than the clone's door
+  rev=$(cat "$BASE/door/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -ge "$INJECTOR_REV" ] 2>/dev/null && return 0
+  { [ "$carries" = 1 ] && [ -s "$BASE/door/orig/$p.apk" ]; } || { printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$p.rev" 2>/dev/null; return 0; }
+  dlog "${p##*.}: A12 floating clone — rebuilding to injector rev $INJECTOR_REV before launch…"
+  echo "${p##*.}: updating clone to the floating build (a few min), then signing back in…"
+  bank_live "$p"; door_inject "$p" 1 >/dev/null 2>&1; return 0; }
+# Clones DENG rebuilt on Dec 25-27 got AppCloner's floating window switched on below Android 12 too: it cannot be selected
+# there and ignores the portrait lock. Such a clone has a patched floating file inside, unlike its clean original.
+# True only for those; the answer is kept per installed app, so after the fix it is never true again.
+win_bad(){ local p="$1" D="$BASE/door" ap was v sdk; sdk=$(android_sdk); [ "$sdk" -gt 0 ] && [ "$sdk" -lt 31 ] || return 1
+  [ -s "$D/inj/$p" ] && [ -s "$D/orig/$p.apk" ] && [ -s "$D/deng.jks" ] || return 1
+  ap=$(cat "$D/inj/$p"); { read -r was; read -r v; } 2>/dev/null < "$D/inj/$p.win"
+  if [ "$was" != "$ap" ]; then
+    v=$(python3 -c 'import sys,zipfile
+c=[zipfile.ZipFile(f).getinfo("assets/natives_sec_blob.dat").CRC for f in sys.argv[1:3]]
+print(int(c[0]!=c[1]))' "$ap" "$D/orig/$p.apk" 2>/dev/null); [ "$v" = 1 ] || v=0
+    printf '%s\n%s\n' "$ap" "$v" > "$D/inj/$p.win"; fi
+  [ "$v" = 1 ]; }
+# The member's button: the clone is updated in place (same package, same DENG signature), which keeps its login. Nothing is
+# uninstalled: if Android refuses the update, the clone stays as it was.
+win_fix(){ local pkg="$1" up url WIN_UPD=1
+  win_bad "$pkg" && door_injected "$pkg" || { echo 'nothing to fix on this clone'; return 1; }
+  up=$(root "pidof '$pkg'" 2>/dev/null); bank_live "$pkg"
+  door_inject "$pkg" 1 >/dev/null 2>&1 || { echo 'the fix could not be installed, the clone is unchanged'; return 1; }
+  if [ -n "$up" ]; then url=$(want_url "$pkg"); if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi >/dev/null 2>&1; fi
+  dlog "${pkg##*.}: window fixed by an update in place"; echo "window fixed: $pkg"; return 0; }
 
 door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); still need keytool+apksigner to sign
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
@@ -1733,7 +1744,7 @@ door_grant(){ local p="$1" cur
 # One build at a time: Start and the auto sign-in both prepare clones, in the same scratch folder. The second one waits,
 # and finds the clone ready.
 door_inject(){ local lk="$BASE/door/inj.lk" h rc k=''; mkdir -p "$BASE/door"
-  door_keep "$1" && { dlog "${1##*.}: an account is signed in, not reinstalled"; echo 'an account is signed in, clone left as it is'; return 4; }
+  [ "${WIN_UPD:-}" = 1 ] || ! door_keep "$1" || { dlog "${1##*.}: an account is signed in, not reinstalled"; echo 'an account is signed in, clone left as it is'; return 4; }
   until mkdir "$lk" 2>/dev/null; do h=$(cat "$lk/pid" 2>/dev/null)
     if [[ "$h" =~ ^[0-9]+$ ]]; then kill -0 "$h" 2>/dev/null || rm -rf "$lk"
     elif [ $(( $(date +%s) - $(stat -c %Y "$lk" 2>/dev/null || date +%s) )) -gt 10 ]; then rm -rf "$lk"; fi; sleep 1; done
@@ -1744,7 +1755,7 @@ door_inject(){ local lk="$BASE/door/inj.lk" h rc k=''; mkdir -p "$BASE/door"
   return $rc; }
 door_build(){
   local pkg="$1" force="${2:-0}" D="$BASE/door" W="$BASE/door/w-inj" uid fmode; uid=$(id -u)
-  fmode=off; [ "$(android_sdk)" -ge 31 ] 2>/dev/null && fmode=fix   # AppCloner floating: kept ON only on Android 12+, neutered below that
+  fmode=off; is_a12 && fmode=fix   # AppCloner floating: kept ON only on Android 12, off everywhere else
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
   # W = this function's OWN scratch dir for the volatile in/out/signed apks, separate from door_bake's, so the two can
@@ -1796,7 +1807,7 @@ door_build(){
   apksigner sign --ks "$D/deng.jks" --ks-pass pass:dengrejoin --key-pass pass:dengrejoin --out "$W/signed.apk" "$W/out.apk" >>"$BASE/agent.log" 2>&1
   [ -s "$W/signed.apk" ] || { dlog "${pkg##*.}: apksigner failed"; echo fail; return 1; }
   step_prep "$pkg" install 78 100 6
-  root "pm uninstall '$pkg'" >/dev/null 2>&1
+  [ "${WIN_UPD:-}" = 1 ] || root "pm uninstall '$pkg'" >/dev/null 2>&1   # win_fix updates in place: the login stays
   local t="/data/local/tmp/deng_door_$$.apk" out
   out=$(root "cp '$W/signed.apk' '$t' && chmod 644 '$t' && pm install -r -d -g '$t' 2>&1; rm -f '$t'" 2>&1)
   rm -f "$W/in.apk" "$W/out.apk" "$W/signed.apk"
@@ -1880,7 +1891,7 @@ door_bake(){
   [ "$need" = 1 ] || { echo 'all selected packages already baked or prepared'; return 0; }
   door_tools_lite || { echo 'tool setup failed (need python)'; return 1; }
   local D="$BASE/door" W="$BASE/door/w-bake" uid fmode; uid=$(id -u); mkdir -p "$D" "$W"   # W: bake's own scratch dir (see door_inject)
-  fmode=off; [ "$(android_sdk)" -ge 31 ] 2>/dev/null && fmode=fix   # floating neutered below Android 12 in baked clones too
+  fmode=off; is_a12 && fmode=fix   # the same in baked clones
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { echo 'fetch dengject.py failed'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { echo 'fetch door dex failed'; return 1; }
   [ -s "$D/baksmali.jar" ] || curl -fsSL -m 180 "$DOOR_RAW/tools/baksmali.jar" -o "$D/baksmali.jar" 2>/dev/null || { echo 'fetch baksmali failed'; return 1; }
@@ -2031,6 +2042,7 @@ flog(){ printf '[%s] [float] %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$BASE/ag
 ANDROID_SDK=""
 android_sdk(){ [ -n "$ANDROID_SDK" ] && { printf '%s' "$ANDROID_SDK"; return; }
   ANDROID_SDK=$(root "getprop ro.build.version.sdk" 2>/dev/null | tr -cd '0-9'); [ -n "$ANDROID_SDK" ] || ANDROID_SDK=0; printf '%s' "$ANDROID_SDK"; }
+is_a12(){ case "$(android_sdk)" in 31|32) return 0;; esac; return 1; }   # 12.0 and 12L
 FREEFORM_FEAT=""
 has_freeform_feature(){ # the ROM ships the freeform feature (without it, enable_freeform_support=1 at boot is enough: seen on the S21 cloud phones)
   [ -n "$FREEFORM_FEAT" ] && { [ "$FREEFORM_FEAT" = 1 ]; return; }
@@ -2268,6 +2280,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     stop_clone)  pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; off_mark "$pkg"; rm -f "$STEPD/q/$pkg"; quiet_stop "$pkg"; ram_release "$pkg"
                termux_guard; others_up "$pkg" || termux_front   # other clones running: nothing else on screen moves
                if all_off; then mon_off; echo "stopped $pkg, monitor off (no package left to look after)"; else echo "stopped $pkg"; fi;;   # Termux back, the other running clones on top of it
+    fix_window) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; win_fix "$pkg"; return $?;;
     rejoin_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"
                # no private link on this phone: still bring the clone back (opened normally) and say why it is not in the server
                if [ -z "$url" ]; then root "am force-stop $(fsu "$pkg")'$pkg'" >/dev/null 2>&1; sleep 1; open_one "$pkg" && { echo "opened $pkg (no private link set)"; return 0; }; echo 'failed'; return 1; fi
