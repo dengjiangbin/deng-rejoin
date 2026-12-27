@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A signed-in clone is never reinstalled or given another account; a signed-out one gets its own account back.
 set -u; ROOTFAIL='' HTTP='' WHO=''   # like the agent itself: an unset variable is an error
-A="${1:-$(dirname "$0")/../deng-agent.sh}"; BASE=$(mktemp -d); DATA_ROOT=$BASE/data; HOLDD=$BASE/h; F=0
+A="${1:-$(dirname "$0")/../deng-agent.sh}"; BASE=$(mktemp -d); DATA_ROOT=$BASE/data; HOLDD=$BASE/h; C616_CFG=$BASE/c6/config; F=0
 declare -A SIGNED_T SIGNED_V DOORJ_T INJ CK REST
 # the real functions, cut out of the agent (each one ends where the next one starts)
 cut_fn(){ awk -v a="$1(){" -v b="$2" 'index($0,a)==1{p=1} p&&index($0,b)==1{exit} p{print}' "$A"; }

@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-6"
-AGENT_LABEL="v1.7.6"
+AGENT_VERSION="2026.12.28-7"
+AGENT_LABEL="v1.7.7"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -524,7 +524,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="${SD_NAME:-Delta}"; exr=delta;; arceus) exn="${ARX_NAME:-Arceus X}";; esac
     nolua "$pkg" && exn='Roblox'   # the plain Roblox app: watched by its app only   # name on the sticker (the real executor); shared Delta reports as delta
     hl+="$pkg $bst $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
-    item=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --argjson fw "$(win_bad "$pkg" && echo true || echo false)" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" --argjson own "$([ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $fw then {fw:true} else {} end) + (if $own then {own:true} else {} end) + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)'); [ -z "$item" ] || list+="$item,"   # one clone that fails is left out, never the whole report
+    item=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" --argjson own "$([ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $own then {own:true} else {} end) + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)'); [ -z "$item" ] || list+="$item,"   # one clone that fails is left out, never the whole report
   done <<< "$raw"
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
@@ -1717,7 +1717,7 @@ c=[zipfile.ZipFile(f).getinfo("assets/natives_sec_blob.dat").CRC for f in sys.ar
 print(int(c[0]!=c[1]))' "$ap" "$D/orig/$p.apk" 2>/dev/null); [ "$v" = 1 ] || v=0
     printf '%s\n%s\n' "$ap" "$v" > "$D/inj/$p.win"; fi
   [ "$v" = 1 ]; }
-# The member's button: the clone is updated in place (same package, same DENG signature), which keeps its login. Nothing is
+# The clone is updated in place (same package, same DENG signature), which keeps its login. Nothing is
 # uninstalled: if Android refuses the update, the clone stays as it was.
 win_fix(){ local pkg="$1" up url WIN_UPD=1
   win_bad "$pkg" && door_injected "$pkg" || { echo 'nothing to fix on this clone'; return 1; }
@@ -1725,6 +1725,35 @@ win_fix(){ local pkg="$1" up url WIN_UPD=1
   door_inject "$pkg" 1 >/dev/null 2>&1 || { echo 'the fix could not be installed, the clone is unchanged'; return 1; }
   if [ -n "$up" ]; then url=$(want_url "$pkg"); if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi >/dev/null 2>&1; fi
   dlog "${pkg##*.}: window fixed by an update in place"; echo "window fixed: $pkg"; return 0; }
+# The same fix without a button (owner, Dec 28): done when a clone is about to open anyway (Start, Rejoin, the monitor), never
+# on one that is playing. The first fixed clone of a phone must be seen back in the game before another one is touched, and a
+# clone that refused twice is left alone. The Termux monitor hands a clone over through winbad/ (may be fixed) and winreq/.
+WINS="$BASE/door/winauto"; WINB="${C616_CFG%/*}/winbad"; WINR="${C616_CFG%/*}/winreq"
+win_due(){ local n='' ap=''; win_bad "$1" || return 1; [ ! -s "$WINS/pending" ] || [ -f "$WINS/proven" ] || return 1
+  read -r n ap 2>/dev/null < "$WINS/no.$1"; [ "$ap" != "$(cat "$BASE/door/inj/$1" 2>/dev/null)" ] || [ "${n:-0}" -lt 2 ]; }
+win_auto(){ local p="$1" n='' ap='' t; allowed "$p" && win_due "$p" || return 0; mkdir -p "$WINS"
+  # one at a time: a Start pressed while the hand-over is already fixing waits, then finds nothing left to do
+  until mkdir "$WINS/lk" 2>/dev/null; do t=$(cat "$WINS/lk/pid" 2>/dev/null)
+    if [[ "$t" =~ ^[0-9]+$ ]]; then kill -0 "$t" 2>/dev/null || rm -rf "$WINS/lk"
+    elif [ $(( $(date +%s) - $(stat -c %Y "$WINS/lk" 2>/dev/null || date +%s) )) -gt 10 ]; then rm -rf "$WINS/lk"; fi; sleep 1; done
+  echo "$BASHPID" > "$WINS/lk/pid"; win_due "$p" || { rm -rf "$WINS/lk"; return 0; }; rm -f "$WINB/$p"
+  dlog "${p##*.}: fixing its window before it opens"
+  ( while sleep 20; do busy_mark "$p"; done ) >/dev/null 2>&1 & t=$!; busy_mark "$p"   # the monitor leaves it alone meanwhile
+  if root "pidof '$p'" >/dev/null 2>&1; then quiet_stop "$p"; sleep 1; fi
+  ap=$(cat "$BASE/door/inj/$p" 2>/dev/null)
+  if win_fix "$p" >/dev/null 2>&1; then rm -f "$WINS/no.$p"; printf '%s %s\n' "$p" "$(date +%s)" > "$WINS/pending"
+  else read -r n _ 2>/dev/null < "$WINS/no.$p"; [[ "$n" =~ ^[0-9]+$ ]] || n=0; printf '%s %s\n' "$((n+1))" "$ap" > "$WINS/no.$p"; step_off "$p"; dlog "${p##*.}: window not fixed, opened as it was"; fi
+  kill "$t" 2>/dev/null; wait "$t" 2>/dev/null; rm -rf "$WINS/lk"; return 0; }
+# every heartbeat: the fixed clone plays again -> the others may follow; then the hand-over with the Termux monitor
+win_tick(){ local p='' t='' s f u
+  if read -r p t 2>/dev/null < "$WINS/pending"; then
+    s=$(jq -r --arg p "$p" '.list[]? | select(.pkg==$p) | .state' <<<"$1" 2>/dev/null)
+    case "$s" in ingame|idle) [ $(( $(date +%s) - ${t:-0} )) -lt 90 ] || { : > "$WINS/proven"; rm -f "$WINS/pending"; dlog "${p##*.}: plays again after the window fix";  };;
+      '') [[ " ${APPS[*]} " == *" $p "* ]] || rm -f "$WINS/pending";; esac; fi
+  for p in "${APPS[@]}"; do if win_due "$p"; then [ -f "$WINB/$p" ] || { mkdir -p "$WINB"; : > "$WINB/$p"; }; else rm -f "$WINB/$p"; fi; done
+  for f in "$WINR"/*; do [ -f "$f" ] || continue; p=${f##*/}; rm -f "$f"; [[ " ${APPS[*]} " == *" $p "* ]] || continue
+    ( win_auto "$p"; [ -f "$OFFD/$p" ] || [ "$(mon_on)" != true ] || { u=$(want_url "$p"); if [ -n "$u" ]; then rejoin_one "$p" "$u"; else open_one "$p"; fi; } ) >/dev/null 2>&1 &
+    break; done; return 0; }   # one at a time
 
 door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); still need keytool+apksigner to sign
   command -v python3 >/dev/null 2>&1 || pkg install -y python >/dev/null 2>&1
@@ -2135,6 +2164,10 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                # rebuilt clones must be in place before the launch + auto-sign-in below.
                for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; q_out "$p" && continue
                  [ "$(intent_get all)" = "$si" ] || break; is_clone "$p" && door_refresh "$p"; done
+               # windows: only clones this Start opens (a running one only when it is closed anyway), 3 min at most, the rest next time
+               local wt; wt=$(date +%s); for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; q_out "$p" && continue
+                 [ "$(intent_get all)" = "$si" ] && [ $(( $(date +%s) - wt )) -lt 180 ] || break
+                 win_due "$p" || continue; [ "$rs" = 1 ] || ! root "pidof '$p'" >/dev/null 2>&1 || continue; win_auto "$p"; done
                [ "$(intent_get all)" = "$si" ] || { rm -f "$STEPD/.preparing"; echo 'stopped by a newer Start/Stop'; return 1; }
                # After an agent update, give Auto private server one fresh try per version: clear the "no free PS → public"
                # block an earlier bad join link set, so this version's link logic is retried instead of staying on public.
@@ -2252,7 +2285,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                kw_stopped; ram_release; termux_front; echo "stopped $n clone$([ "$n" = 1 ] || echo s), monitor off — every clone on standby";;
     rejoin_all) ( door_bake 2>&1 | while IFS= read -r l; do printf '[%s]   bake: %s\n' "$(date '+%m-%d %H:%M:%S')" "$l"; done ) >> "$BASE/agent.log" 2>&1 &   # auto-bake non-baked packages, background
                 DELAY=$(clone_delay); local n=0
-               local o=0; for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; url=$(want_url "$p")
+               local o=0; for p in "${APPS[@]}"; do [ -f "$HOLDD/$p" ] && continue; win_auto "$p"; url=$(want_url "$p")
                  if [ -n "$url" ]; then rejoin_one "$p" "$url" && rj_note "$p" || ok=0; n=$((n+1))
                  else root "am force-stop $(fsu "$p")'$p'" >/dev/null 2>&1; sleep 1; open_one "$p" && o=$((o+1)); fi; sleep "$DELAY"; done
                [ $((n+o)) -gt 0 ] || { echo 'failed'; return 1; }
@@ -2274,6 +2307,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     start_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; local si="$(intent_get all) $(intent_get "$pkg")"
                sfail_clear "$pkg"
                is_clone "$pkg" && door_refresh "$pkg"   # rebuild if the injector is newer than this clone's door
+               win_auto "$pkg"
                [ "$(intent_get all) $(intent_get "$pkg")" = "$si" ] || { echo 'stopped by a newer Start/Stop'; return 1; }
                url=$(want_url "$pkg"); off_clear "$pkg"; rm -f "${C616_CFG%/*}/rjlog/$pkg"
                [ -n "$url" ] || { busy_mark "$pkg"; quiet_stop "$pkg"; sleep 1; clear_cache "$pkg"; }   # rejoin_one closes and clears by itself
@@ -2283,7 +2317,7 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
                termux_guard; others_up "$pkg" || termux_front   # other clones running: nothing else on screen moves
                if all_off; then mon_off; echo "stopped $pkg, monitor off (no package left to look after)"; else echo "stopped $pkg"; fi;;   # Termux back, the other running clones on top of it
     fix_window) pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; win_fix "$pkg"; return $?;;
-    rejoin_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; url=$(want_url "$pkg"); off_clear "$pkg"
+    rejoin_clone) local NOGATE=1; pkg=$(one_pkg "$pl") || { echo 'unknown clone'; return 1; }; win_auto "$pkg"; url=$(want_url "$pkg"); off_clear "$pkg"
                # no private link on this phone: still bring the clone back (opened normally) and say why it is not in the server
                if [ -z "$url" ]; then root "am force-stop $(fsu "$pkg")'$pkg'" >/dev/null 2>&1; sleep 1; open_one "$pkg" && { echo "opened $pkg (no private link set)"; return 0; }; echo 'failed'; return 1; fi
                rj_mark "$pkg"; rejoin_one "$pkg" "$url" && { rj_note "$pkg"; echo "rejoined $pkg"; } || { echo 'failed'; return 1; };;
@@ -3308,6 +3342,8 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
     root "cat '$f' 2>/dev/null" | jq -r 'to_entries[] | "  \(.key) = \(.value|tostring|length) chars"' 2>/dev/null | sort -t= -k2 -rn | head -30
     echo "  prefs.xml entries:"; root "cat /data/data/$p/shared_prefs/prefs.xml 2>/dev/null" | grep -oE '<[a-z]+ name="[^"]+"' | sed -E 's/<([a-z]+) name="([^"]+)"/    \1 \2/' | head -25
   done
+  echo; echo "===== WINDOW FIX ====="; for p in "${APPS[@]}"; do echo "${p##*.}: $(win_bad "$p" && echo 'needs the fix' || echo ok) $(cat "$WINS/no.$p" 2>/dev/null | cut -d' ' -f1 | sed 's/$/ failed tries/')"; done
+  echo "waiting to see play: $(cat "$WINS/pending" 2>/dev/null || echo none), proven on this phone: $([ -f "$WINS/proven" ] && echo yes || echo no)"
   echo; echo "===== CLONES THAT DO NOT FINISH OPENING (read-only; long values cut) ====="
   local cut_v='s/_\|WARNING[^ "<]*/<cookie>/g; s/[A-Za-z0-9_+\/=-]{60,}/<long>/g'
   echo "-- crash buffer"; root "logcat -b crash -d -t 120 2>/dev/null" 2>/dev/null | sed -E "$cut_v" | cut -c1-260
@@ -3662,6 +3698,7 @@ loop(){
     st=$(probe_status); [ -n "$st" ] || st=$(jq -nc --arg ver "$AGENT_VERSION" --arg verl "$AGENT_LABEL" --arg tool "$(tool_ver)" --arg tooll "$(tool_label)" '{clones:0,running:0,dead:0,list:[],ver:$ver,verl:$verl,tool:$tool,tooll:$tooll}')   # the report failed: say at least which version this is, so it can be updated
     api POST /api/device/heartbeat "$(jq -nc --argjson s "$st" --argjson d "$(door_json)" '{status:$s,door:$d}')"; body=$RESP
     door_tick "$body"
+    win_tick "$st"
     clone_maint "$st"; signout_heal "$st"   # captcha unsolved too long → Standby+inform; 529 / join-error dialog → tap Coba Lagi (only while the monitor is on)
     if [ "$HTTP" = 401 ]; then
       say 'Phone session ended (password changed?). Re-joining with the start deng login...'
