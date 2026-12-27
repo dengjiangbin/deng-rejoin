@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.27-11"
-AGENT_LABEL="v1.6.0"
+AGENT_VERSION="2026.12.27-12"
+AGENT_LABEL="v1.7.0"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -352,14 +352,24 @@ set_num(){ # payload key CFGKEY min max
 # true while the code616 rejoin monitor runs (Auto-Rejoin on); the website counts uptime only while it does
 mon_on(){ local p; p=$(cat "$HOME/.code616/monitor.lock/pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && echo true || echo false; }
 SQL_TRIED=""; declare -A SIGNED_V=() SIGNED_T=() DOORJ_V=() DOORJ_T=()
-clone_signed(){ # true only if this clone is NATIVELY logged in — the app decides that from appStorage (a real
-  # Username), NOT the WebView cookie jar, which can keep a stale .ROBLOSECURITY after logout. A logged-out
-  # clone has CredentialValue and no Username, so it correctly reads as empty (a valid Quick Sign-in target). ~90s cache.
+clone_signed(){ # true only if this clone is NATIVELY logged in. Two build layouts, picked by whether appStorage.json exists:
+  #  (A) Older builds write files/appData/LocalStorage/appStorage.json — a real Username = signed in; CredentialValue with
+  #      no Username = logged out. The WebView cookie jar is NOT trusted here (it can keep a stale .ROBLOSECURITY after logout).
+  #  (B) Newer builds (SM-A346B / Android 10 Fish It clones) write NO appStorage.json at all — the session lives only in the
+  #      native cookie handler. Roblox KEEPS .ROBLOSECURITY in WebViewCookieHandlerNativeStorage.xml when the login took and
+  #      WIPES it on logout (the sign-in autopsy measures exactly this), so present-after-boot = signed in. Keying off the
+  #      dead appStorage.json path on these builds read every clone as empty and wiped the member's own account on a loop.
+  #  ~90s cache.
   local p="$1" nowt; nowt=$(date +%s)
   [ -n "${SIGNED_T[$p]:-}" ] && [ $((nowt - SIGNED_T[$p])) -lt 90 ] && { echo "${SIGNED_V[$p]:-false}"; return; }
-  local f="/data/data/$p/files/appData/LocalStorage/appStorage.json" r=false un
-  un=$(root "cat '$f' 2>/dev/null" 2>/dev/null | jq -r '.Username // empty' 2>/dev/null)
-  [ -n "$un" ] && r=true
+  local dd="/data/data/$p" r=false un
+  if root "[ -e '$dd/files/appData/LocalStorage/appStorage.json' ]" 2>/dev/null; then   # (A) old build: the app wrote a native session file
+    un=$(root "cat '$dd/files/appData/LocalStorage/appStorage.json' 2>/dev/null" 2>/dev/null | jq -r '.Username // empty' 2>/dev/null)
+    [ -n "$un" ] && r=true
+  else   # (B) new build: no appStorage.json — Roblox's kept native-handler cookie is the sign-in proof
+    local nlen; nlen=$(root "cat '$dd/shared_prefs/WebViewCookieHandlerNativeStorage.xml' 2>/dev/null" 2>/dev/null | sed -n 's/.*name="\.ROBLOSECURITY">\(.*\)<\/string>.*/\1/p' | head -1 | tr -d '\n' | wc -c)
+    [ "${nlen:-0}" -gt 50 ] && r=true
+  fi
   SIGNED_V[$p]=$r; SIGNED_T[$p]=$nowt; echo "$r"
 }
 # Optimize Device + RAM Protection. Two modes via cfg RAMX (1 = extreme, default; 0 = normal):
