@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-4"
-AGENT_LABEL="v1.7.4"
+AGENT_VERSION="2026.12.28-5"
+AGENT_LABEL="v1.7.5"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1707,7 +1707,7 @@ door_refresh(){ local p="$1" rev ap carries
 # Clones DENG rebuilt on Dec 25-27 got AppCloner's floating window switched on below Android 12 too: it cannot be selected
 # there and ignores the portrait lock. Such a clone has a patched floating file inside, unlike its clean original.
 # True only for those; the answer is kept per installed app, so after the fix it is never true again.
-win_bad(){ local p="$1" D="$BASE/door" ap was v sdk; sdk=$(android_sdk); [ "$sdk" -gt 0 ] && [ "$sdk" -lt 31 ] || return 1
+win_bad(){ local p="$1" D="$BASE/door" ap was='' v='' sdk; sdk=$(android_sdk); [ "$sdk" -gt 0 ] && [ "$sdk" -lt 31 ] || return 1
   [ -s "$D/inj/$p" ] && [ -s "$D/orig/$p.apk" ] && [ -s "$D/deng.jks" ] || return 1
   ap=$(cat "$D/inj/$p"); { read -r was; read -r v; } 2>/dev/null < "$D/inj/$p.win"
   if [ "$was" != "$ap" ]; then
@@ -1934,7 +1934,7 @@ bank_signin_bg(){ local reason="$1"; bank_locked && return 0
 # A clone that no account gets into is not tried forever (owner, Dec 28): after 3 failed rounds it is left alone and the
 # member is told once. A Start or a new agent version tries again. .sfail/<pkg> = "<failed rounds> <agent version> <told>"
 SFAIL_MAX=3
-sfail_n(){ local n v; read -r n v _ 2>/dev/null < "$BASE/.sfail/$1"; [ "$v" = "$AGENT_VERSION" ] && [[ "$n" =~ ^[0-9]+$ ]] || n=0; echo "$n"; }
+sfail_n(){ local n='' v=''; read -r n v _ 2>/dev/null < "$BASE/.sfail/$1"; [ "$v" = "$AGENT_VERSION" ] && [[ "$n" =~ ^[0-9]+$ ]] || n=0; echo "$n"; }
 sfail_out(){ [ "$(sfail_n "$1")" -ge "$SFAIL_MAX" ]; }
 sfail_add(){ local n; n=$(($(sfail_n "$1") + 1)); mkdir -p "$BASE/.sfail"; printf '%s %s 0\n' "$n" "$AGENT_VERSION" > "$BASE/.sfail/$1"
   [ "$n" -lt "$SFAIL_MAX" ] || echo "${1##*.}: no account got in after $n rounds, not tried again until the next Start"; }
@@ -3656,7 +3656,7 @@ loop(){
       scan_scripts
     fi
     tick=$((tick+1))
-    st=$(probe_status)
+    st=$(probe_status); [ -n "$st" ] || st=$(jq -nc --arg ver "$AGENT_VERSION" --arg verl "$AGENT_LABEL" --arg tool "$(tool_ver)" --arg tooll "$(tool_label)" '{clones:0,running:0,dead:0,list:[],ver:$ver,verl:$verl,tool:$tool,tooll:$tooll}')   # the report failed: say at least which version this is, so it can be updated
     api POST /api/device/heartbeat "$(jq -nc --argjson s "$st" --argjson d "$(door_json)" '{status:$s,door:$d}')"; body=$RESP
     door_tick "$body"
     clone_maint "$st"; signout_heal "$st"   # captcha unsolved too long → Standby+inform; 529 / join-error dialog → tap Coba Lagi (only while the monitor is on)
