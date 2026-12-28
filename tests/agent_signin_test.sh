@@ -6,7 +6,7 @@ declare -A SIGNED_T SIGNED_V DOORJ_T INJ CK REST
 # the real functions, cut out of the agent (each one ends where the next one starts)
 cut_fn(){ awk -v a="$1(){" -v b="$2" 'index($0,a)==1{p=1} p&&index($0,b)==1{exit} p{print}' "$A"; }
 eval "$(cut_fn clone_signed '# Optimize Device')"
-eval "$(cut_fn door_keep 'door_refresh(){')"
+eval "$(cut_fn door_keep 'door_refresh(){')"; eval "$(cut_fn door_clean_orig 'door_injected(){')"
 eval "$(cut_fn door_refresh 'door_tools(){')"; eval "$(cut_fn is_a12 'FREEFORM_FEAT=')"
 eval "$(cut_fn door_inject 'door_build(){')"
 AGENT_VERSION=T1; eval "$(cut_fn sfail_n 'sfail_out(){')"; SFAIL_MAX=3; eval "$(cut_fn sfail_out 'SIGNOUT_HEAL_AT=0')"

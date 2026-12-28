@@ -323,6 +323,101 @@ _FLOAT2_NEW = ("    :cond_2c\n    const/4 v2, 0x0\n\n    array-length v3, p3\n\n
 def _patch_floating2(text):
     return text.replace(_FLOAT2_OLD, _FLOAT2_NEW) if text.count(_FLOAT2_OLD) == 1 else None
 
+# ---- THE BUG IN THAT PATCH (found Dec 29 on the owner's Android 10 phone, from the window list in its report). The scan
+# above reuses register v1 for its instance-of result, so v1 is 1 when the method goes on; the original had v1 = 2 there and
+# uses it further down as a WINDOW TYPE: "a window of type 2 (a dialog) becomes an overlay (2038)". With v1 = 1 every MAIN
+# window of the clone (type 1) became an overlay instead. Overlay windows ignore task order, so a tapped clone never came to
+# the front, the keyboard went to whichever clone's overlay was on top, and the rotation lock was ignored. _repair_floating2
+# puts v1 = 2 back right before that comparison. It is done on the disassembled code of the clone as it is installed
+# (labels differ after a rebuild, so the patch text above cannot simply be searched for and reversed).
+def _repair_floating2(text):
+    if "instance-of v1, v5, Landroid/view/WindowManager$LayoutParams;" not in text:
+        return None                                  # not built with the scan: this clone's floating is as cloned
+    m = _re.findall(r'^    if-ne v3, v1, :\w+$', text, flags=_re.M)
+    if len(m) != 1 or "const/16 v1, 0x7f6" not in text:
+        return None
+    i = text.index(m[0])
+    if text[:i].rstrip().endswith("const/4 v1, 0x2"):
+        return None                                  # already repaired
+    return text[:i] + "    const/4 v1, 0x2\n\n" + text[i:]
+
+def refloat_asset(in_apk, tools_dir, work):
+    """(bytes, compress_type) of the installed clone's floating asset with the window-type bug repaired, or None when
+    there is nothing to repair (floating as cloned, already repaired, or not a floating clone)."""
+    try:
+        with zipfile.ZipFile(in_apk) as z:
+            if FLOAT_ASSET not in z.namelist(): return None
+            zi = z.getinfo(FLOAT_ASSET); blob = z.read(FLOAT_ASSET); key = _find_float_key(z, blob, work)
+        if not key: return None
+        kh = key.hex(); dex = _openssl_aes(True, kh, blob, work)
+        if dex[:4] != b'dex\n': return None
+        fdx = _os.path.join(work, "re.dex"); open(fdx, "wb").write(dex); smdir = _os.path.join(work, "resm")
+        env = dict(_os.environ); env.pop("CLASSPATH", None)
+        _sub.check_call(["java", "-jar", _os.path.join(tools_dir, "baksmali.jar"), "d", fdx, "-o", smdir], env=env,
+                        stdout=open(_os.path.join(work, "rebak.log"), "w"), stderr=_sub.STDOUT)
+        tgt = None
+        for root, _dirs, files in _os.walk(smdir):
+            if "FloatingApp$2.smali" in files: tgt = _os.path.join(root, "FloatingApp$2.smali"); break
+        if not tgt: return None
+        fixed = _repair_floating2(open(tgt, encoding="utf-8").read())
+        if fixed is None: return None
+        open(tgt, "w", encoding="utf-8").write(fixed)
+        outdex = _os.path.join(work, "re_out.dex")
+        _sub.check_call(["java", "-jar", _os.path.join(tools_dir, "smali.jar"), "a", smdir, "-o", outdex], env=env,
+                        stdout=open(_os.path.join(work, "resm.log"), "w"), stderr=_sub.STDOUT)
+        pbytes = open(outdex, "rb").read(); enc = _openssl_aes(False, kh, pbytes, work)
+        if _openssl_aes(True, kh, enc, work) != pbytes: return None
+        return (enc, zi.compress_type)
+    except Exception as e:
+        print("[refloat] skipped (%r)" % e); return None
+
+def refloat(in_apk, out_apk, tools_dir):
+    """A clone that already carries DENG's build and no clean original is kept: same apk, only the floating asset repaired.
+    0 = written (prints REFLOATED), 3 = nothing to repair."""
+    import tempfile, shutil as _shutil
+    work = tempfile.mkdtemp(prefix="dengre_")
+    try:
+        got = refloat_asset(in_apk, tools_dir, work)
+        if got is None:
+            print("NOTHING_TO_REFLOAT"); return 3
+        enc, ct = got; n_done = 0
+        # written the same way build() writes: every other entry byte for byte as stored, stored entries 4-byte aligned
+        import zlib, binascii
+        out = io.BytesIO(); central = []
+        def write_entry(name, data, ctype, crc, usize):
+            off = out.tell(); name_b = name.encode("utf-8"); extra = b""
+            if ctype == 0:
+                extra = b"\x00" * ((4 - ((off + 30 + len(name_b)) % 4)) % 4)
+            out.write(struct.pack("<IHHHHHIIIHH", 0x04034b50, 20, 0, ctype, 0, 0, crc, len(data), usize, len(name_b), len(extra)))
+            out.write(name_b); out.write(extra); out.write(data)
+            central.append((name_b, ctype, crc, len(data), usize, off))
+        for zi, data in raw_entries(in_apk):
+            n = zi.filename; base = n.split("/")[-1]
+            if n.startswith("META-INF/") and (base.endswith(".RSA") or base.endswith(".SF") or base.endswith(".MF")):
+                continue
+            if n == FLOAT_ASSET:
+                n_done += 1; crc = binascii.crc32(enc) & 0xffffffff
+                if ct == 0:
+                    write_entry(n, enc, 0, crc, len(enc))
+                else:
+                    comp = zlib.compressobj(6, zlib.DEFLATED, -15); d = comp.compress(enc) + comp.flush()
+                    write_entry(n, d, 8, crc, len(enc))
+                continue
+            write_entry(n, data, zi.compress_type, zi.CRC, zi.file_size)
+        if n_done != 1:
+            print("NOTHING_TO_REFLOAT"); return 3
+        cd_off = out.tell()
+        for name_b, ctype, crc, csize, usize, off in central:
+            out.write(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014b50, 20, 20, 0, ctype, 0, 0, crc, csize, usize, len(name_b), 0, 0, 0, 0, 0, off))
+            out.write(name_b)
+        cd_size = out.tell() - cd_off
+        out.write(struct.pack("<IHHHHIIH", 0x06054b50, 0, 0, len(central), len(central), cd_size, cd_off, 0))
+        open(out_apk, "wb").write(out.getvalue())
+        print("REFLOATED %s: the window type of the floating code is right again (main windows are app windows, not overlays)" % out_apk)
+        return 0
+    finally:
+        _shutil.rmtree(work, ignore_errors=True)
+
 def fix_floating_asset(in_apk, tools_dir, work):
     """Return patched+re-encrypted natives_sec_blob.dat bytes (floating fixed), or None to fall back to the neuter."""
     try:
@@ -421,6 +516,8 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None, floating="fix"):
     with zipfile.ZipFile(in_apk) as zf:
         for n in zf.namelist():
             if n.endswith(".dex") and hook_desc in zf.read(n):
+                if floating == "keep":               # no clean original for this clone: repair what is installed
+                    return refloat(in_apk, out_apk, tools_dir or _os.path.dirname(_os.path.abspath(dex_path)))
                 print("ALREADY_INJECTED"); return 2
     assets_dex = _assets_dex_name(in_apk)
     if not assets_dex:

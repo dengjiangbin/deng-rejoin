@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.29-1"
-AGENT_LABEL="v1.8.3"
+AGENT_VERSION="2026.12.29-2"
+AGENT_LABEL="v1.8.4"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1665,6 +1665,15 @@ dlog(){ printf '[%s]   door: %s\n' "$(date '+%m-%d %H:%M:%S')" "$1" >> "$BASE/ag
 # Hook mode leaves the manifest byte-identical to the original, so there's nothing in dumpsys to grep. We instead keep a
 # marker holding the injected clone's apk path; a reinstall (clean apk) changes that path, so the marker self-invalidates
 # and the clone is correctly seen as un-injected. Written on a successful inject (below).
+# A kept "clean original" that itself carries DENG's build is not one (an earlier agent kept the pulled apk of a clone whose
+# mark was lost). Checked once per file, the answer kept beside it.
+door_clean_orig(){ local f="$BASE/door/orig/$1.apk" k="$BASE/door/orig/$1.ok" sz was='' v=''
+  [ -s "$f" ] || return 1; sz=$(stat -c '%s.%Y' "$f" 2>/dev/null); { read -r was; read -r v; } 2>/dev/null < "$k"
+  if [ "$was" != "$sz" ]; then
+    v=$(python3 -c 'import sys,zipfile
+z=zipfile.ZipFile(sys.argv[1]); print(int(not any(x.endswith(".dex") and b"Lcom/moons/core/InitProvider;" in z.read(x) for x in z.namelist())))' "$f" 2>/dev/null); [ "$v" = 1 ] || v=0
+    printf '%s\n%s\n' "$sz" "$v" > "$k"; fi
+  [ "$v" = 1 ]; }
 door_injected(){ local p="${1:-}" mk cur
   [ -n "$p" ] || return 1
   mk="$BASE/door/inj/$p"; [ -s "$mk" ] || return 1
@@ -1750,9 +1759,30 @@ door_refresh(){ local p="$1" rev ap carries
 # same rescue. Without it this agent behaves exactly like v1.8.1.
 win_keep(){ local s; s=$(android_sdk); [ "$s" -gt 0 ] 2>/dev/null && [ "$s" -lt 31 ] && [ "$(cat "$BASE/.winkeep" 2>/dev/null)" = 1 ]; }
 inj_rev(){ if win_keep; then echo 4; else echo "$INJECTOR_REV"; fi; }
+# v1.8.4, the cause at last (owner's DEV report, Dec 29): the Android 12 patch reused a register that the floating code needs
+# further down as a window type, so every main window of a patched clone became an OVERLAY. Overlays ignore task order: a
+# tapped clone never came to the front and the keyboard went to whichever clone's overlay lay on top. A clone built that way
+# with no clean original kept (its mark was lost, the dashboard calls it "original") is repaired as it is installed
+# (dengject "keep" on a clone that already carries DENG's build); win_bad_now finds those. Only with the website's go.
+win_bad_now(){ local p="$1" D="$BASE/door" ap was='' v='' rev   # no clean original: does the installed clone carry DENG's build?
+  win_keep && [ -s "$D/deng.jks" ] || return 1
+  rev=$(cat "$D/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -lt "$(inj_rev)" ] 2>/dev/null || return 1
+  { read -r was; read -r v; } 2>/dev/null < "$D/inj/$p.pat"
+  # the answer is kept 10 minutes before the installed file is looked at again (this runs with every status report)
+  if [ -n "$was" ] && [ $(( $(date +%s) - $(stat -c %Y "$D/inj/$p.pat" 2>/dev/null || echo 0) )) -lt 600 ]; then [ "$v" = 1 ]; return; fi
+  ap=$(root "pm path '$p'" 2>/dev/null | sed -n 's/^package://p' | head -1); [ -n "$ap" ] || return 1
+  if [ "$was" = "$ap" ]; then touch "$D/inj/$p.pat" 2>/dev/null
+  else local rd="$ap"; [ -r "$ap" ] || { rd="$D/w-pat.apk"; root "cat '$ap'" > "$rd" 2>/dev/null; }   # the app file is not readable everywhere without root
+    v=$(python3 -c 'import sys,zipfile
+z=zipfile.ZipFile(sys.argv[1]); n=z.namelist()
+print(int("assets/natives_sec_blob.dat" in n and any(x.endswith(".dex") and b"Lcom/moons/core/InitProvider;" in z.read(x) for x in n)))' "$rd" 2>/dev/null); [ "$v" = 1 ] || v=0
+    [ "$rd" = "$ap" ] || rm -f "$rd"
+    mkdir -p "$D/inj"; printf '%s\n%s\n' "$ap" "$v" > "$D/inj/$p.pat"; fi
+  [ "$v" = 1 ]; }
 win_bad(){ local p="$1" D="$BASE/door" ap was='' v='' rev sdk
-  [ -s "$D/inj/$p" ] && [ -s "$D/orig/$p.apk" ] && [ -s "$D/deng.jks" ] || return 1
   sdk=$(android_sdk); [ "$sdk" -gt 0 ] && [ "$sdk" -lt 31 ] || return 1
+  [ -s "$D/inj/$p" ] && [ -s "$D/orig/$p.apk" ] && door_clean_orig "$p" || { win_bad_now "$p"; return; }
+  [ -s "$D/deng.jks" ] || return 1
   rev=$(cat "$D/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -lt "$(inj_rev)" ] 2>/dev/null || return 1   # current injector → ok
   ap=$(cat "$D/inj/$p"); { read -r was; read -r v; } 2>/dev/null < "$D/inj/$p.win"
   if [ "$was" != "$ap" ]; then
@@ -1764,7 +1794,7 @@ print(int(K.encode() in m or K.encode("utf-16-le") in m))' "$D/orig/$p.apk" 2>/d
 # The clone is updated in place (same package, same DENG signature), which keeps its login. Nothing is
 # uninstalled: if Android refuses the update, the clone stays as it was.
 win_fix(){ local pkg="$1" up url WIN_UPD=1
-  win_bad "$pkg" && door_injected "$pkg" || { echo 'nothing to fix on this clone'; return 1; }
+  win_bad "$pkg" && { door_injected "$pkg" || win_keep; } || { echo 'nothing to fix on this clone'; return 1; }
   up=$(root "pidof '$pkg'" 2>/dev/null); bank_live "$pkg"
   door_inject "$pkg" 1 >/dev/null 2>&1 || { echo 'the fix could not be installed, the clone is unchanged'; return 1; }
   if [ -n "$up" ]; then url=$(want_url "$pkg"); if [ -n "$url" ]; then rejoin_one "$pkg" "$url"; else open_one "$pkg"; fi >/dev/null 2>&1; fi
@@ -1879,8 +1909,9 @@ door_build(){
   if door_injected "$pkg"; then
     if [ "$force" = 1 ] && [ -s "$D/orig/$pkg.apk" ]; then
       dlog "${pkg##*.}: force rebuild from cached clean original"
-    elif [ "$force" = 1 ]; then
+    elif [ "$force" = 1 ] && [ "$fmode" != keep ]; then   # keep repairs the installed clone itself (v1.8.4)
       dlog "${pkg##*.}: injected but no cached clean original — can't rebuild cleanly"; echo 'need clean copy'; return 3
+    elif [ "$force" = 1 ]; then dlog "${pkg##*.}: no clean original kept, repairing the clone as it is installed"
     else
       door_grant "$pkg"; echo "${pkg##*.}: already injected"; return 0
     fi
@@ -1891,7 +1922,7 @@ door_build(){
   door_tools || { dlog "${pkg##*.}: tool setup failed (need keytool, apksigner)"; echo 'tools missing'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { dlog 'fetch dengject.py failed'; echo fail; return 1; }
   # an older copy of the build tool (a download cache that lags) reads "keep" as the Android 12 patch: never build with it
-  [ "$fmode" != keep ] || grep -q 'floating == "keep"' "$D/dengject.py" 2>/dev/null || { dlog "${pkg##*.}: the build tool on the download server is not the new one yet, clone left as it is"; echo fail; return 1; }
+  [ "$fmode" != keep ] || grep -q 'REFLOATED' "$D/dengject.py" 2>/dev/null || { dlog "${pkg##*.}: the build tool on the download server is not the new one yet, clone left as it is"; echo fail; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { dlog 'fetch door dex failed'; echo fail; return 1; }
   # smali/baksmali (self-contained, ~2MB each) for the in-dex onCreate hook — cached after the first fetch, run with the phone's java
   [ -s "$D/baksmali.jar" ] || curl -fsSL -m 180 "$DOOR_RAW/tools/baksmali.jar" -o "$D/baksmali.jar" 2>/dev/null || { dlog 'fetch baksmali failed'; echo fail; return 1; }
@@ -1899,9 +1930,10 @@ door_build(){
   step_prep "$pkg" copy 10 20 3
   # Source apk: the cached CLEAN original when rebuilding an injected clone; otherwise pull the installed clone — and if
   # that pulled clone is not yet injected it IS the clean original, so cache it for a future rebuild.
-  if [ -s "$D/orig/$pkg.apk" ] && { [ "$force" = 1 ] || door_injected "$pkg"; }; then
+  local pulled=0 drc=0
+  if [ -s "$D/orig/$pkg.apk" ] && door_clean_orig "$pkg" && { [ "$force" = 1 ] || door_injected "$pkg"; }; then
     cp "$D/orig/$pkg.apk" "$W/in.apk" 2>/dev/null   # force rebuild (or rebuild of an injected clone) always starts from the CLEAN original
-  else
+  else pulled=1
     local ap; ap=$(root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1)
     [ -n "$ap" ] || { dlog "${pkg##*.}: apk path not found"; echo fail; return 1; }
     root "cp '$ap' '$W/in.apk'; chown $uid:$uid '$W/in.apk' 2>/dev/null; chmod 644 '$W/in.apk'; restorecon '$W/in.apk' 2>/dev/null; true" >/dev/null 2>&1
@@ -1909,7 +1941,13 @@ door_build(){
   fi
   [ -s "$W/in.apk" ] || { dlog "${pkg##*.}: apk pull failed"; echo fail; return 1; }
   step_prep "$pkg" build 20 60 12
-  python3 "$D/dengject.py" "$W/in.apk" "$W/out.apk" "$D/door.dex" "$pkg" "$D" "$fmode" >>"$BASE/agent.log" 2>&1 || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
+  python3 "$D/dengject.py" "$W/in.apk" "$W/out.apk" "$D/door.dex" "$pkg" "$D" "$fmode" >>"$BASE/agent.log" 2>&1 || drc=$?
+  # what was pulled already carried DENG's build: it is not a clean original, never keep it as one
+  if [ "$pulled" = 1 ] && tail -n 4 "$BASE/agent.log" 2>/dev/null | grep -qE '^(REFLOATED|NOTHING_TO_REFLOAT|ALREADY_INJECTED)'; then rm -f "$D/orig/$pkg.apk"; fi
+  if [ "$drc" = 3 ]; then   # keep: this clone's floating is already as cloned, nothing to install
+    mkdir -p "$D/inj"; root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1 > "$D/inj/$pkg"; printf '%s' "$(inj_rev)" > "$D/inj/$pkg.rev"
+    rm -f "$W/in.apk" "$W/out.apk"; step_prep "$pkg" ''; DOORJ_T[$pkg]=0; door_grant "$pkg"; dlog "${pkg##*.}: its floating is as cloned already, nothing to repair"; echo injected; return 0; fi
+  [ "$drc" = 0 ] || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
   [ -s "$W/out.apk" ] || { dlog "${pkg##*.}: injected apk missing"; echo fail; return 1; }
   if [ ! -f "$D/deng.jks" ]; then
     keytool -genkeypair -keystore "$D/deng.jks" -storepass dengrejoin -keypass dengrejoin -alias deng -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=DENG' >>"$BASE/agent.log" 2>&1
