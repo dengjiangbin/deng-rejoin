@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-12"
-AGENT_LABEL="v1.8.2"
+AGENT_VERSION="2026.12.29-1"
+AGENT_LABEL="v1.8.3"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1836,7 +1836,16 @@ door_tools(){   # manifest patch is pure-python stdlib now (no pyaxml/lxml); sti
 # permissions, but All Files Access (MANAGE_EXTERNAL_STORAGE) is a special app-op that -g does NOT cover — and the
 # executor (Arceus X / Delta) needs it to reach its /sdcard script folder. Root grants it with appops, so the user never
 # has to toggle it by hand. Idempotent; safe to call every time.
-door_grant(){ local p="$1" cur
+# v1.8.3, "display over other apps": AppCloner's floating turns every dialog and pop-up of the clone into an overlay window
+# (FloatingApp\$2: window type 2 -> 2038), the text box Roblox opens for the keyboard included, keeps its rotation lock with
+# an overlay, and asks for this permission when it starts. A clone DENG re-signed is a new app to Android and has lost it:
+# no keyboard, portrait lock ignored (owner's DEV, Dec 29, with floating exactly as cloned). Given back with the rest;
+# for now only on the phones the website switched the keep build on for.
+door_overlay(){ local p="$1"; win_keep || return 0
+  case "$(root "appops get '$p' SYSTEM_ALERT_WINDOW 2>/dev/null" 2>/dev/null)" in *allow*) return 0;; esac
+  root "appops set '$p' SYSTEM_ALERT_WINDOW allow 2>/dev/null; cmd appops set '$p' SYSTEM_ALERT_WINDOW allow 2>/dev/null; true" >/dev/null 2>&1
+  dlog "${p##*.}: display over other apps → $(root "appops get '$p' SYSTEM_ALERT_WINDOW 2>/dev/null" 2>/dev/null | grep -oiE 'allow|ignore|deny|default' | head -1 || echo '?')"; }
+door_grant(){ local p="$1" cur; door_overlay "$p"
   cur=$(root "appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null; cmd appops get '$p' MANAGE_EXTERNAL_STORAGE 2>/dev/null" 2>/dev/null)
   case "$cur" in *allow*) return 0;; esac   # already granted — nothing to do, no log noise
   root "appops set --user 0 '$p' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; appops set '$p' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; cmd appops set '$p' MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; pm grant '$p' android.permission.READ_EXTERNAL_STORAGE 2>/dev/null; pm grant '$p' android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null; true" >/dev/null 2>&1
@@ -3361,6 +3370,19 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
   done
   echo "windows, as opened (clone, task mode, place on the screen, drawn or not):"; tail -n 40 "$L/ff.log" 2>/dev/null | sed 's/^/  /'
   echo "grid lines in the Termux log:"; grep -hE 'Grid|grid|Skip: |XML|floating' "$L"/*.log 2>/dev/null | tail -n 15 | sed 's/^/  /'
+  # v1.8.3: why a clone window does not come to the front or get the keyboard (read-only)
+  local wre; wre=$(printf '%s|' "${APPS[@]}"); wre=${wre%|}; wre=${wre//./\\.}
+  echo "focus      : $(root "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4" 2>/dev/null | tr -s ' ' | tr '\n' ' ' | cut -c1-400)"
+  for p in "${APPS[@]}"; do echo "overlay    : ${p##*.} display over other apps = $(root "appops get '$p' SYSTEM_ALERT_WINDOW 2>/dev/null" 2>/dev/null | tr '\n' ' ' | cut -c1-80)"; done
+  if [ -n "$wre" ]; then
+    echo "clone windows (type, flags, shown):"
+    root "dumpsys window windows 2>/dev/null" 2>/dev/null | awk -v re="$wre" '/^ *Window #/{on=($0 ~ re); if(on) print "  " $0; next} on && /mAttrs=|mViewVisibility=|isReadyForDisplay|mHasSurface=/{print "    " $0}' | tr -s ' ' | cut -c1-330 | head -n 60
+    echo "clone activities (state):"
+    root "dumpsys activity activities 2>/dev/null" 2>/dev/null | grep -E "(Hist #[0-9]+: ActivityRecord.*($wre))|state=[A-Z]+ stopped=|mResumedActivity|ResumedActivity" | tr -s ' ' | cut -c1-220 | head -n 30
+  fi
+  echo "keyboard   : $(root "dumpsys input_method 2>/dev/null | grep -E 'mCurMethodId|mCurClient|mCurFocusedWindow=|mInputShown|mShowRequested|mServedView' | head -n 8" 2>/dev/null | tr -s ' ' | tr '\n' ' ' | cut -c1-600)"
+  echo "Android said (window refused, task not moved, keyboard ignored; newest last):"
+  root "logcat -d -t 4000 2>/dev/null" 2>/dev/null | grep -E 'Background activity start|moveTaskToFront|Abort background|permission denied for window type|BadTokenException|Ignoring showSoftInput|Ignoring hideSoftInput|not served' | tail -n 20 | cut -c1-260 | sed 's/^/  /'
   echo; echo "===== INVENTORY ====="
   # the inventory reader in the clones: is it installed, what did it last say, which files did it write
   local d; while IFS= read -r d; do [ -n "$d" ] || continue
