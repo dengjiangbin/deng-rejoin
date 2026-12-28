@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.29-3"
-AGENT_LABEL="v1.8.5"
+AGENT_VERSION="2026.12.29-4"
+AGENT_LABEL="v1.8.6"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -3437,6 +3437,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
   for pre in area:20000 remotes:60000 trade_events:30000 trade_calls:60000 tradesrc:150000; do lim=${pre#*:}; pre=${pre%%:*}; rf=""
     echo; echo "===== GAME ${pre^^} (read-only; newest one) ====="
     while IFS= read -r ws; do [ -n "$ws" ] || continue
+      ws=${ws// /\\ }   # v1.8.6: "Arceus X" has a space; unescaped, nothing was ever found there (owner's reports, Dec 29)
       f=$(root "ls -t $ws/deng_${pre}_*.txt 2>/dev/null | head -n 1" 2>/dev/null)
       [ -n "$f" ] && { [ -z "$rf" ] || root "[ '$f' -nt '$rf' ]" >/dev/null 2>&1; } && rf="$f"
     done < <( { printf '%s\n' "$SD_DIR"; [ "$ARX_N" -gt 0 ] && arx_dirs || printf '%s\n' "$ARX_DIR"; } | sed 's#$#/[Ww]orkspace#'
