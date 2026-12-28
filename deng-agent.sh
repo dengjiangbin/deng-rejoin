@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-8"
-AGENT_LABEL="v1.7.8"
+AGENT_VERSION="2026.12.28-9"
+AGENT_LABEL="v1.7.9"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -528,7 +528,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
   done <<< "$raw"
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
-    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" --argjson rjs "$(rjs_json)" --arg keyage "$(key_age)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips,rjs:$rjs} + (if $keyage != "" then {keyage:($keyage|tonumber)} else {} end)'
+    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" --argjson rjs "$(rjs_json)" --arg keyage "$(key_age)" --arg boot "$(boot_at)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips,rjs:$rjs} + (if $keyage != "" then {keyage:($keyage|tonumber)} else {} end) + (if ($boot|test("^[0-9]+$")) then {boot:($boot|tonumber)} else {} end)'
 }
 # Safety-net stops written by the monitor (~/.code616/trip/*.json): sent with every heartbeat for 2 hours, the website
 # tells the owner once (it remembers which ones it has seen).
@@ -542,6 +542,13 @@ trips_json(){ local d="${C616_CFG%/*}/trip" f out='' now; now=$(date +%s); [ -d 
   for f in "$d"/*.json; do [ -f "$f" ] || continue
     if [ $((now - $(stat -c %Y "$f" 2>/dev/null || echo 0))) -gt 7200 ]; then rm -f "$f"; continue; fi
     jq -ce . "$f" >/dev/null 2>&1 && out+="$(jq -c . "$f"),"; done; echo "[${out%,}]"; }
+# When this phone last started (seconds, by the phone's own clock): the same reading mon_heal goes by. Sent with every
+# heartbeat, so the website can tell a phone that restarted (its runs ended) from one whose reports only stopped for a
+# while (its clones kept running: their runs go on). Empty when it cannot be read; the website then goes without it.
+boot_at(){ local nb='' up=''
+  nb=$(sed -n 's/^btime //p' /proc/stat 2>/dev/null)
+  if ! [[ "$nb" =~ ^[0-9]+$ ]]; then nb=''; up=$(cut -d. -f1 /proc/uptime 2>/dev/null); [[ "$up" =~ ^[0-9]+$ ]] && nb=$(( $(date +%s) - up )); fi
+  printf '%s' "$nb"; }
 # CPU % (1-second sample of /proc/stat), RAM and /data storage in MB. Any value that
 # can't be read is sent as null so the site shows "—" instead of a wrong number.
 probe_sys(){

@@ -19,4 +19,8 @@ getprop(){ echo 99; }; t 'then remembered' "$(android_sdk)" 29
 # files that vanish or are empty between the look and the read
 : > "$T/.wbusy"; eval "$(sed -n '/^worker_guard(){/,/^}/p;' "$A" | head -5) :; }" 2>/dev/null
 ( worker_guard ) 2> "$T/e"; t 'empty busy file' "$(grep -c unbound "$T/e")" 0
+# v1.7.9, boot time in the heartbeat: a number when it can be read, empty (never a broken value) when it cannot
+eval "$(fn boot_at)"; t 'boot time is a number' "$([[ "$(boot_at)" =~ ^[0-9]+$ ]] && echo y)" y
+B1=$(boot_at); sleep 1; t 'and does not move' "$(boot_at)" "$B1"
+( sed(){ return 1; }; cut(){ return 1; }; printf '[%s]' "$(boot_at)" ) > "$T/o" 2> "$T/e"; t 'unreadable boot time is empty' "$(cat "$T/o")" '[]'; t 'without a strict-mode error' "$(grep -c unbound "$T/e")" 0
 echo "$ok passed, $bad failed"; [ "$bad" = 0 ]
