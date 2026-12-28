@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.29-4"
-AGENT_LABEL="v1.8.6"
+AGENT_VERSION="2026.12.29-5"
+AGENT_LABEL="v1.8.7"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -417,7 +417,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
   i=$(pidof $P 2>/dev/null | cut -d" " -f1)
   [ -n "$i" ] && { r=1; o=$(cat /proc/$i/oom_score_adj 2>/dev/null || echo -); k=$(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$i/status 2>/dev/null)
     t=$(sed "s/^.*) //" /proc/$i/stat 2>/dev/null | cut -d" " -f20); [ -n "$BT" ] && [ -n "$t" ] && s=$((BT + t / 100)); }   # real start: boot time + start ticks (the /proc folder time is not the start)
-  if [ -n "$f" ] && [ -f "$f" ]; then echo "$P $r $o ${k:--} ${s:--} $(stat -c %Y "$f") $(head -c 60 "$f" | tr -d "\n")"; else echo "$P $r $o ${k:--} ${s:--} - -"; fi; }
+  if [ -n "$f" ] && [ -f "$f" ]; then echo "$P $r $o ${k:--} ${s:--} $(stat -c %Y "$f") $(head -c 240 "$f" | tr -d "\n")"; else echo "$P $r $o ${k:--} ${s:--} - -"; fi; }
 '
   local sdir; local -A NOHB=()
   for pkg in "${APPS[@]}"; do u=$(user_of "$pkg"); sdir=''
