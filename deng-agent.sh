@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.29-5"
-AGENT_LABEL="v1.8.7"
+AGENT_VERSION="2026.12.29-6"
+AGENT_LABEL="v1.8.8"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -804,8 +804,9 @@ hb_install(){ [ -f "$TOOL" ] || return 0
   local fp now f='' old; now=$(date +%s); fp="$s|$(cfg_num HB 1)|$(cfg_num LITE 1)|$(cfg_num LITE3D 0)|$(cfg_num INV 1)|${APPS[*]}"
   old=$(cat "$BASE/.hbsync" 2>/dev/null)
   if [ -n "${1:-}" ] && [ "${old#*|}" = "$fp" ] && [[ "${old%%|*}" =~ ^[0-9]+$ ]] && [ $((now - ${old%%|*})) -lt 600 ]; then
-    case "${EXE[$1]:-}" in sdelta) f="$SD_AUTO/code616_hb.lua";; delta) f="$EXT_ROOT/$1/files/gloop/external/Autoexecute/code616_hb.lua";; esac
-    [ -n "$f" ] && root "test -s '$f'" >/dev/null 2>&1 && return 0
+    case "${EXE[$1]:-}" in sdelta) f="$SD_AUTO";; delta) f="$EXT_ROOT/$1/files/gloop/external/Autoexecute";; esac
+    # tool v0.6.4 names the file deng_hb.lua; an older tool still writes code616_hb.lua
+    [ -n "$f" ] && root "test -s '$f/deng_hb.lua' || test -s '$f/code616_hb.lua'" >/dev/null 2>&1 && return 0
   fi
   timeout 120 bash "$TOOL" --hb-sync </dev/null >/dev/null 2>&1 && printf '%s|%s' "$now" "$fp" > "$BASE/.hbsync"; return 0; }
 canon_url(){ case "$1" in ps\|*) printf '%s' "${1#ps|}";; pj\|*) local r=${1#pj|}; if [ -n "${r#*|}" ]; then printf 'roblox://experiences/start?placeId=%s&gameInstanceId=%s' "${r%%|*}" "${r#*|}"; else printf 'roblox://experiences/start?placeId=%s' "${r%%|*}"; fi;; esac; }
@@ -1054,7 +1055,7 @@ script_dirs_ex(){ local d; while IFS= read -r d; do [ -n "$d" ] || continue
   done < <(script_dirs); }
 # where a script lives on this phone -> executor: d = Delta only, a = Arceus X only, da = both
 ex_of_groups(){ case "$1" in d) echo delta;; a) echo arceus;; *) echo '';; esac; }
-script_ok(){ [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,39}$ && "$1" != code616_hb && "$1" != code616_lite && "$1" != deng_srv && "$1" != deng_inv ]]; }
+script_ok(){ [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,39}$ && "$1" != code616_hb && "$1" != code616_lite && "$1" != deng_hb && "$1" != deng_lite && "$1" != deng_srv && "$1" != deng_inv ]]; }
 # Website: Script › Scripts per package › Remove: a phone or all-phones script switched OFF for single clones.
 # PSKIPD["name<TAB>folder"]=1 for each own-folder Delta clone it is off on (shared folders cannot be split per clone).
 declare -A PSKIPD=() PSKIPN=()
@@ -1093,7 +1094,7 @@ local_scripts(){ local cmd='' d t   # each folder quoted on its own: "Arceus X" 
   while IFS= read -r d; do [ -n "$d" ] || continue; t=d; { [ "$d" = "$ARX_AUTO" ] || is_arx_auto "$d"; } && t=a
     cmd+="(cd '$d' && md5sum *.lua | sed 's/^/$t /') 2>/dev/null; "; done < <(script_dirs); [ -n "$cmd" ] || return 0
   root "$cmd" 2>/dev/null \
-    | awk '{t=$1; f=$3; sub(/^\*/,"",f); sub(/\.lua$/,"",f); if(f=="code616_hb"||f=="code616_lite"||f=="deng_srv"||f=="deng_inv") next; c[f]++; if(t=="d") nd[f]++; g[f]=g[f] t; if(!(f in s)) s[f]=$2}
+    | awk '{t=$1; f=$3; sub(/^\*/,"",f); sub(/\.lua$/,"",f); if(f=="code616_hb"||f=="code616_lite"||f=="deng_hb"||f=="deng_lite"||f=="deng_srv"||f=="deng_inv") next; c[f]++; if(t=="d") nd[f]++; g[f]=g[f] t; if(!(f in s)) s[f]=$2}
            END{for(f in s){x=""; if(index(g[f],"d")) x=x "d"; if(index(g[f],"a")) x=x "a"; print f, s[f], c[f], x, nd[f]+0}}'; }
 local_script_file(){ # name outfile
   local name="$1" out="$2" dir
