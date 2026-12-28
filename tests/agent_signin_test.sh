@@ -71,14 +71,19 @@ REST=(); round; round; ok "in at last: counter gone" "$(ls "$BASE/.sfail" | tr -
 BANK=(); sfail_clear a; for i in 1 2 3 4; do round; done; ok "an empty bank is not a failed clone" "$(sfail_n a)" 0
 BANK=(10:carl 9:Ann 8:dee 7:Bob_1); REST=([carl]=1 [Ann]=1 [dee]=1 [Bob_1]=1); for i in 1 2 3; do round; done; ok "given up" "$(sfail_n a)" 3
 SIGNOUT_HEAL_AT=0; signout_heal '{"list":[{"pkg":"a","state":"ingame"}]}'; ok "signed in by hand and playing: counter gone" "$(sfail_n a)" 0
-# the window button: only for clones with the patched floating file, below Android 12, and gone after the fix
+# the window button: only below Android 12 for a clone cloned WITH floating that an older injector built, and gone once this
+# injector's rev is stamped (the new win_bad keys off the clean original's manifest + the injector-rev stamp).
 D=$BASE/door; mkz(){ python3 -c 'import sys,zipfile
 z=zipfile.ZipFile(sys.argv[1],"w"); z.writestr("x","1")
-if len(sys.argv)>2: z.writestr("assets/natives_sec_blob.dat",sys.argv[2])' "$@"; }
-mkz "$D/orig/a.apk" clean; mkz "$BASE/bad.apk" patched; mkz "$BASE/good.apk" clean; mkz "$BASE/plain.apk"; echo k > "$D/deng.jks"
-app(){ echo "$BASE/$1.apk" > "$D/inj/a"; }; bad(){ win_bad a && echo show || echo hide; }
+if "floating" in sys.argv[2:]: z.writestr("AndroidManifest.xml", b"...com.applisto.appcloner.originalTheme...")' "$@"; }
+mkz "$BASE/bad.apk"; mkz "$BASE/good.apk"; mkz "$BASE/plain.apk"; echo k > "$D/deng.jks"
+# app bad|good|plain sets the installed path AND the matching clean original + rev stamp; good = already at this injector rev
+app(){ echo "$BASE/$1.apk" > "$D/inj/a"; rm -f "$D/inj/a.win" "$D/inj/a.rev"
+  case $1 in good) mkz "$D/orig/a.apk" floating; echo "$INJECTOR_REV" > "$D/inj/a.rev";;
+               plain) mkz "$D/orig/a.apk";; *) mkz "$D/orig/a.apk" floating;; esac; }
+bad(){ win_bad a && echo show || echo hide; }
 app bad; for x in 29:show 28:show 31:hide 33:hide 0:hide; do SDK=${x%:*}; ok "button, A$SDK problem clone" "$(bad)" "${x#*:}"; done; SDK=29
-app good; ok "button, healthy rebuilt clone" "$(bad)" hide; app plain; ok "button, clone without floating" "$(bad)" hide
+app good; ok "button, healthy clone at this injector rev" "$(bad)" hide; app plain; ok "button, clone without floating" "$(bad)" hide
 app bad; mv "$D/deng.jks" "$D/k"; ok "button, DENG key gone (no safe update)" "$(bad)" hide; mv "$D/k" "$D/deng.jks"
 want_url(){ echo url; }; rejoin_one(){ echo rejoin >> "$BASE/w"; }; open_one(){ echo open >> "$BASE/w"; }
 door_build(){ echo "upd=$WIN_UPD" >> "$BASE/w"; [ "$BR" = 0 ] && app good; return $BR; }

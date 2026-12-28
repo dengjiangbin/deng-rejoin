@@ -15,12 +15,12 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-10"
-AGENT_LABEL="v1.8.0"
+AGENT_VERSION="2026.12.28-11"
+AGENT_LABEL="v1.8.1"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
-INJECTOR_REV=2
+INJECTOR_REV=3
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 SELF_URL="https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/deng-agent.sh"
 POLL=5
@@ -1717,17 +1717,26 @@ door_refresh(){ local p="$1" rev ap carries
   dlog "${p##*.}: A12 floating clone — rebuilding to injector rev $INJECTOR_REV before launch…"
   echo "${p##*.}: updating clone to the floating build (a few min), then signing back in…"
   bank_live "$p"; door_inject "$p" 1 >/dev/null 2>&1; return 0; }
-# Clones DENG rebuilt on Dec 25-27 got AppCloner's floating window switched on below Android 12 too: it cannot be selected
-# there and ignores the portrait lock. Such a clone has a patched floating file inside, unlike its clean original.
-# True only for those; the answer is kept per installed app, so after the fix it is never true again.
-win_bad(){ local p="$1" D="$BASE/door" ap was='' v='' sdk
+# Below Android 12 a clone must carry AppCloner's floating files exactly as its original has them. Two DENG builds did not:
+#  - Dec 25-27 (v1.1.1-v1.5.8): the Android 12 patch went into the floating file on every Android; there the window cannot be
+#    selected and ignores the portrait lock.
+#  - Dec 27-28 (v1.5.9-v1.8.0): floating was skipped altogether. In a clone AppCloner built WITH floating, only the floating
+#    code puts each screen's real theme back (the manifest holds Theme.Dialog), so Roblox crashed at its first screen on
+#    every launch: "You need to use a Theme.AppCompat theme" (the owner's litesc, Dec 28).
+# "Bad" = below Android 12, the clone was built by an OLDER injector than this agent's (INJECTOR_REV) AND it was cloned WITH
+# AppCloner floating. Both older-injector eras produced a wrong below-A12 build of a floating clone (window unusable, or the
+# theme crash above); the current injector's off build (neuter + themes restored) is correct, so once a clone carries this
+# agent's injector rev it is never bad again — no churn loop. A clone cloned WITHOUT floating was always fine below A12.
+# The floating-built answer is read once from the cached clean original and kept per installed app.
+win_bad(){ local p="$1" D="$BASE/door" ap was='' v='' rev sdk
   [ -s "$D/inj/$p" ] && [ -s "$D/orig/$p.apk" ] && [ -s "$D/deng.jks" ] || return 1
   sdk=$(android_sdk); [ "$sdk" -gt 0 ] && [ "$sdk" -lt 31 ] || return 1
+  rev=$(cat "$D/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -lt "$INJECTOR_REV" ] 2>/dev/null || return 1   # current injector → ok
   ap=$(cat "$D/inj/$p"); { read -r was; read -r v; } 2>/dev/null < "$D/inj/$p.win"
   if [ "$was" != "$ap" ]; then
     v=$(python3 -c 'import sys,zipfile
-c=[zipfile.ZipFile(f).getinfo("assets/natives_sec_blob.dat").CRC for f in sys.argv[1:3]]
-print(int(c[0]!=c[1]))' "$ap" "$D/orig/$p.apk" 2>/dev/null); [ "$v" = 1 ] || v=0
+K="com.applisto.appcloner.originalTheme"; m=zipfile.ZipFile(sys.argv[1]).read("AndroidManifest.xml")
+print(int(K.encode() in m or K.encode("utf-16-le") in m))' "$D/orig/$p.apk" 2>/dev/null); [ "$v" = 1 ] || v=0
     printf '%s\n%s\n' "$ap" "$v" > "$D/inj/$p.win"; fi
   [ "$v" = 1 ]; }
 # The clone is updated in place (same package, same DENG signature), which keeps its login. Nothing is
@@ -1741,8 +1750,14 @@ win_fix(){ local pkg="$1" up url WIN_UPD=1
 # The same fix without a button (owner, Dec 28): done when a clone is about to open anyway (Start, Rejoin, the monitor), never
 # on one that is playing. The first fixed clone of a phone must be seen back in the game before another one is touched, and a
 # clone that refused twice is left alone. The Termux monitor hands a clone over through winbad/ (may be fixed) and winreq/.
+# A phone that gave up (a fixed clone could not open) gets one fresh try whenever a newer injector arrives: the agent stamps
+# $WINS/rev with INJECTOR_REV, and a change there clears the old give-up/proven state so the fix is attempted again. Again
+# the first fixed clone of the phone must be seen playing before another is touched.
 WINS="$BASE/door/winauto"; WINB="${C616_CFG%/*}/winbad"; WINR="${C616_CFG%/*}/winreq"
-win_due(){ local n='' ap=''; [ ! -f "$WINS/failed" ] || return 1; win_bad "$1" || return 1; [ ! -s "$WINS/pending" ] || [ -f "$WINS/proven" ] || return 1
+win_due(){ local n='' ap=''
+  read -r n 2>/dev/null < "$WINS/rev"
+  if [ "${n:-0}" != "$INJECTOR_REV" ] && [ ! -s "$WINS/pending" ]; then mkdir -p "$WINS"; rm -f "$WINS/failed" "$WINS/proven" "$WINS"/no.*; echo "$INJECTOR_REV" > "$WINS/rev"; fi; n=''
+  [ ! -f "$WINS/failed" ] || return 1; win_bad "$1" || return 1; [ ! -s "$WINS/pending" ] || [ -f "$WINS/proven" ] || return 1
   read -r n ap 2>/dev/null < "$WINS/no.$1"; [ "$ap" != "$(cat "$BASE/door/inj/$1" 2>/dev/null)" ] || [ "${n:-0}" -lt 2 ]; }
 win_auto(){ local p="$1" n='' ap='' t; allowed "$p" && win_due "$p" || return 0; mkdir -p "$WINS"
   # one at a time: a Start pressed while the hand-over is already fixing waits, then finds nothing left to do
@@ -1763,35 +1778,27 @@ win_crashes(){ local p="$1" c=''
   c=$(date -d "@${2:-0}" '+%m-%d %H:%M:%S' 2>/dev/null) || c=''
   root "logcat -b crash -d 2>/dev/null" 2>/dev/null | tail -n 4000 | awk -v c="$c" -v p="Process: $p," 'index($0, p) && (c == "" || ($1 " " $2) >= c) { n++ } END { print n + 0 }'; }
 win_reopen(){ local u=''; [ -f "$OFFD/$1" ] || [ "$(mon_on)" != true ] || { u=$(want_url "$1"); if [ -n "$u" ]; then rejoin_one "$1" "$u"; else open_one "$1"; fi; }; }
-# First its caches are emptied (an update in place leaves the old build's compiled code behind). If it still crashes, the
-# build it had before the fix is put back, in place and signed in as it was, and nothing on this phone is fixed by itself again.
-win_rescue(){ local p="$1" how="$2" t='' ap=''
+# The build it had before the fix is put back, in place and signed in as it was, and this phone is not fixed by itself again
+# until an agent with a newer injector arrives (INJECTOR_REV). Emptying caches first was tried on the owner's phone and changed nothing.
+win_rescue(){ local p="$1" t='' ap=''
   mkdir "$WINS/lk" 2>/dev/null || return 0; echo "$BASHPID" > "$WINS/lk/pid"
   ( while sleep 20; do busy_mark "$p"; done ) >/dev/null 2>&1 & t=$!; busy_mark "$p"
   if root "pidof '$p'" >/dev/null 2>&1; then quiet_stop "$p"; sleep 1; fi
-  if [ "$how" = cache ]; then
-    dlog "${p##*.}: does not open after the window fix, emptying its caches"
-    root "rm -rf /data/data/$p/code_cache/* /data/data/$p/cache/* 2>/dev/null; true" >/dev/null 2>&1
-    printf '%s\n' "$(date +%s)" > "$WINS/try.$p"
-  else
-    dlog "${p##*.}: still does not open, putting back the build from before the window fix"
-    local WIN_UPD=1 WIN_BACK=1
-    if door_inject "$p" 1 >/dev/null 2>&1; then dlog "${p##*.}: the build from before the fix is back"; else dlog "${p##*.}: the build from before the fix could not be installed"; fi
-    ap=$(cat "$BASE/door/inj/$p" 2>/dev/null); printf '2 %s\n' "$ap" > "$WINS/no.$p"
-    : > "$WINS/failed"; rm -f "$WINS/pending" "$WINS/try.$p" "$WINB/$p"
-  fi
+  dlog "${p##*.}: does not open after the window fix, putting back the build from before it"
+  local WIN_UPD=1 WIN_BACK=1
+  if door_inject "$p" 1 >/dev/null 2>&1; then dlog "${p##*.}: the build from before the fix is back"; else dlog "${p##*.}: the build from before the fix could not be installed"; fi
+  ap=$(cat "$BASE/door/inj/$p" 2>/dev/null); printf '2 %s\n' "$ap" > "$WINS/no.$p"
+  : > "$WINS/failed"; rm -f "$WINS/pending" "$WINS/try.$p" "$WINB/$p"
   kill "$t" 2>/dev/null; wait "$t" 2>/dev/null; rm -rf "$WINS/lk"; win_reopen "$p"; return 0; }
 # every heartbeat: the fixed clone plays again -> the others may follow; then the hand-over with the Termux monitor
-win_tick(){ local p='' t='' s f u now since=''
+win_tick(){ local p='' t='' s f u now
   if read -r p t 2>/dev/null < "$WINS/pending"; then now=$(date +%s); [[ "${t:-}" =~ ^[0-9]+$ ]] || t=0
     s=$(jq -r --arg p "$p" '.list[]? | select(.pkg==$p) | .state' <<<"$1" 2>/dev/null)
     case "$s" in ingame|idle) [ $(( now - t )) -lt 90 ] || { : > "$WINS/proven"; rm -f "$WINS/pending" "$WINS/try.$p"; dlog "${p##*.}: plays again after the window fix";  };;
       '') [[ " ${APPS[*]} " == *" $p "* ]] || rm -f "$WINS/pending" "$WINS/try.$p";;
-      *) read -r since 2>/dev/null < "$WINS/try.$p"; [[ "${since:-}" =~ ^[0-9]+$ ]] || since=$t
-        u=$(cat "$WINS/lk/pid" 2>/dev/null); if [[ "$u" =~ ^[0-9]+$ ]] && ! kill -0 "$u" 2>/dev/null; then rm -rf "$WINS/lk"; fi   # a rescue that died
-        if [ $(( now - since )) -ge 150 ] && [ ! -f "$OFFD/$p" ] && [ ! -d "$WINS/lk" ]; then
-          if [ "$(win_crashes "$p" "$since")" -ge 3 ] || { [ $(( now - since )) -ge 1800 ] && [ "$s" = opening ]; }; then
-            if [ -f "$WINS/try.$p" ]; then ( win_rescue "$p" back ) >/dev/null 2>&1 & else ( win_rescue "$p" cache ) >/dev/null 2>&1 & fi; fi; fi;; esac; fi
+      *) u=$(cat "$WINS/lk/pid" 2>/dev/null); if [[ "$u" =~ ^[0-9]+$ ]] && ! kill -0 "$u" 2>/dev/null; then rm -rf "$WINS/lk"; fi   # a rescue that died
+        if [ $(( now - t )) -ge 150 ] && [ ! -f "$OFFD/$p" ] && [ ! -d "$WINS/lk" ]; then
+          if [ "$(win_crashes "$p" "$t")" -ge 3 ] || { [ $(( now - t )) -ge 1800 ] && [ "$s" = opening ]; }; then ( win_rescue "$p" ) >/dev/null 2>&1 & fi; fi;; esac; fi
   for p in "${APPS[@]}"; do if win_due "$p"; then [ -f "$WINB/$p" ] || { mkdir -p "$WINB"; : > "$WINB/$p"; }; else rm -f "$WINB/$p"; fi; done
   for f in "$WINR"/*; do [ -f "$f" ] || continue; p=${f##*/}; rm -f "$f"; [[ " ${APPS[*]} " == *" $p "* ]] || continue
     ( win_auto "$p"; [ -f "$OFFD/$p" ] || [ "$(mon_on)" != true ] || { u=$(want_url "$p"); if [ -n "$u" ]; then rejoin_one "$p" "$u"; else open_one "$p"; fi; } ) >/dev/null 2>&1 &
@@ -1827,8 +1834,8 @@ door_inject(){ local lk="$BASE/door/inj.lk" h rc k=''; mkdir -p "$BASE/door"
   return $rc; }
 door_build(){
   local pkg="$1" force="${2:-0}" D="$BASE/door" W="$BASE/door/w-inj" uid fmode; uid=$(id -u)
-  fmode=off; is_a12 && fmode=fix   # AppCloner floating: kept ON only on Android 12, off everywhere else
-  [ "${WIN_BACK:-}" = 1 ] && fmode=fix   # win_rescue: the build a clone had before its window fix
+  fmode=off; is_a12 && fmode=fix   # below A12: floating off (neutered) with the real themes restored; A12: floating kept on with its crash patched
+  [ "${WIN_BACK:-}" = 1 ] && fmode=fix   # win_rescue: the build a clone had before its window fix (it is known to play)
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
   # W = this function's OWN scratch dir for the volatile in/out/signed apks, separate from door_bake's, so the two can
@@ -3386,7 +3393,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
     echo "  prefs.xml entries:"; root "cat /data/data/$p/shared_prefs/prefs.xml 2>/dev/null" | grep -oE '<[a-z]+ name="[^"]+"' | sed -E 's/<([a-z]+) name="([^"]+)"/    \1 \2/' | head -25
   done
   echo; echo "===== WINDOW FIX ====="; for p in "${APPS[@]}"; do echo "${p##*.}: $(win_bad "$p" && echo 'needs the fix' || echo ok) $(cat "$WINS/no.$p" 2>/dev/null | cut -d' ' -f1 | sed 's/$/ failed tries/')"; done
-  echo "waiting to see play: $(cat "$WINS/pending" 2>/dev/null || echo none), proven on this phone: $([ -f "$WINS/proven" ] && echo yes || echo no), given up on this phone: $([ -f "$WINS/failed" ] && echo yes || echo no), caches emptied: $(cat "$WINS"/try.* 2>/dev/null | tr '\n' ' ')"
+  echo "waiting to see play: $(cat "$WINS/pending" 2>/dev/null || echo none), proven on this phone: $([ -f "$WINS/proven" ] && echo yes || echo no), given up on this phone: $([ -f "$WINS/failed" ] && echo yes || echo no), injector rev: $(cat "$WINS/rev" 2>/dev/null || echo none)/$INJECTOR_REV"
   grep -E 'window|float-fix|injected clone|install failed|does not open|before the fix' "$BASE/agent.log" 2>/dev/null | tail -n 25 | cut -c1-200
   echo; echo "===== CLONES THAT DO NOT FINISH OPENING (read-only; long values cut) ====="
   local cut_v='s/_\|WARNING[^ "<]*/<cookie>/g; s/[A-Za-z0-9_+\/=-]{60,}/<long>/g'

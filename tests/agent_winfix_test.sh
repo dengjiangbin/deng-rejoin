@@ -3,7 +3,8 @@
 A="${1:-$(dirname "$0")/../deng-agent.sh}"; T=$(mktemp -d); export HOME=$T T; mkdir -p "$T/.code616" "$T/.deng-rejoin/door/inj" "$T/.deng-rejoin/door/orig" "$T/bin"
 D=$T/.deng-rejoin/door; P=com.moons.litesd; export P D; F=0
 mk(){ python3 -c 'import sys,zipfile
-z=zipfile.ZipFile(sys.argv[1],"w"); z.writestr("assets/natives_sec_blob.dat",sys.argv[2])' "$@"; }
+z=zipfile.ZipFile(sys.argv[1],"w"); z.writestr("assets/natives_sec_blob.dat",sys.argv[2])
+z.writestr("AndroidManifest.xml", b"...com.applisto.appcloner.originalTheme...")' "$@"; }
 mk "$T/app1.apk" patched; mk "$T/app2.apk" clean; mk "$D/orig/$P.apk" clean; echo k > "$D/deng.jks"; echo "$T/app1.apk" > "$D/inj/$P"; echo "$T/app1.apk" > "$T/cur"
 st=$T/data/$P/files/appData/LocalStorage; mkdir -p "$st"; echo '{"Username":"Bob_1"}' > "$st/appStorage.json"
 cat > "$T/bin/su" <<'S'
@@ -25,6 +26,6 @@ who(){ jq -r .Username "$st/appStorage.json" 2>/dev/null || echo NONE; }; un(){ 
 : > "$T/su.log"; : > "$T/ev"; ok "button shows" "$(btn)" show
 : > "$T/refuse"; o=$(win_fix "$P" 2>"$T/err"); ok "Android refuses: error, nothing changed" "$? $(un) $(who) $(cat "$T/cur") $(btn)" "1 0 Bob_1 $T/app1.apk show"
 rm -f "$T/refuse"; : > "$T/ev"; o=$(win_fix "$P" 2>>"$T/err"); ok "fixed: no uninstall, still signed in, button gone" "$? $(un) $(who) $(btn)" "0 0 Bob_1 hide"
-ok "account saved first, then back in the game" "$(tr '\n' ' ' < "$T/ev")" "bank rejoin "; ok "floating off in the new build" "$(cat "$T/args")" off
+ok "account saved first, then back in the game" "$(tr '\n' ' ' < "$T/ev")" "bank rejoin "; ok "floating off (neutered) in the new build" "$(cat "$T/args")" off
 ok "no strict-mode errors" "$(grep -c 'unbound\|integer expression' "$T/err")" 0; [ $F = 0 ] || tail -5 "$T/err" "$T/.deng-rejoin/agent.log"
 exit $F

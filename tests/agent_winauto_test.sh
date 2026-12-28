@@ -18,6 +18,6 @@ win_tick "$(stt joining)"; win_auto "$Q"; ok "second clone waits for the first" 
 win_tick "$(stt ingame)"; ok "an old in-game sign does not count" "$([ -f "$WINS/proven" ] && echo yes || echo no)" no
 printf '%s %s\n' "$P" $(( $(date +%s) - 100 )) > "$WINS/pending"; win_tick "$(stt ingame)"; ok "played: the next may follow" "$([ -f "$WINS/proven" ] && echo yes) $(ls_ "$WINB")" "yes $Q "
 mkdir -p "$OFFD"; : > "$OFFD/$Q"; echo "$T/app1.apk" > "$T/cur"; : > "$WINR/$Q"; win_tick "$(stt ingame)"; wait; ok "stopped meanwhile: fixed but stays closed" "$(ev)" "bank "
-echo "$T/app1.apk" > "$T/cur"; echo "$T/app1.apk" > "$D/inj/$Q"; rm -f "$WINS/pending"; ( win_auto "$Q" ) & win_auto "$Q"; wait; ok "two at the same moment: installed once" "$(ev)|$(ls_ "$WINS")" "bank |pending proven "
+echo "$T/app1.apk" > "$T/cur"; echo "$T/app1.apk" > "$D/inj/$Q"; rm -f "$D/inj/$Q.rev" "$D/inj/$Q.win" "$WINS/pending"; ( win_auto "$Q" ) & win_auto "$Q"; wait; ok "two at the same moment: installed once" "$(ev)|$(ls_ "$WINS")" "bank |pending proven rev "
 ok "no strict-mode errors" "$(grep -c 'unbound\|integer expression\|syntax' "$T/err")" 0; [ $F = 0 ] || cat "$T/err" >&1 | tail -8
 exit $F

@@ -141,15 +141,19 @@ def raw_entries(path):
             out.append((zi, data))
     return out
 
-# Neuter AppCloner's "Floating app" feature — the SAME result as unticking "Floating app" in AppCloner. FloatingApp's
-# relayout hook (FloatingApp$2.invoke) does a bad cast on Android 12 ("Integer cannot be cast to WindowManager$LayoutParams")
-# and kills the clone ~100 ms after the splash. In a plain classesN.dex, AppCloner's DefaultProvider gates the whole floating
-# block on a boolean read from CloneSettings("floatingApp"):
+# Neuter AppCloner's "Floating app" feature — the SAME result as unticking "Floating app" in AppCloner. This is wanted below
+# Android 12, where the floating window cannot be selected and ignores the portrait lock. In a plain classesN.dex, AppCloner's
+# DefaultProvider gates the whole floating block on a boolean read from CloneSettings("floatingApp"):
 #     const-string vR, "floatingApp" … booleanValue → vR ;  if-eqz vR, :cond_off   ; <floating block> ; :cond_off <rest>
 # We flip that gate from `if-eqz vR, :cond_off` (4 bytes: 38 RR off) to an unconditional `goto/16 :cond_off` (29 00 off) —
-# same length, same target — so the floating block is always skipped and the code continues exactly down the "floating off"
-# path (NOT via the catch handler, which skips later setup and regressed the splash's AppCompat theme). In-place edit;
-# only the dex header checksum/signature are recomputed.
+# same length, same target — so the floating block is always skipped. In-place edit; only the dex header checksum/signature
+# are recomputed.
+#   IMPORTANT (the Dec 28 litesc crash): skipping the floating block ALSO skips AppCloner's run-time theme restore. When a
+#   clone is built WITH floating, AppCloner rewrites every activity's manifest theme to a system theme and keeps the real
+#   (AppCompat) theme in a <meta-data name="com.applisto.appcloner.originalTheme">; only the floating runtime
+#   (FloatingApp.fixTheme) puts it back at launch. With floating neutered, nothing does, so the splash stays non-AppCompat
+#   and Roblox throws "You need to use a Theme.AppCompat theme" on every launch. So build() pairs this neuter with
+#   restore_themes() below, which writes each activity's real theme straight into the manifest — no runtime needed.
 def _uleb(b, p):
     r = s = 0
     while True:
@@ -190,6 +194,74 @@ def defloat_dex(data):
     b[12:32] = hashlib.sha1(bytes(b[32:])).digest()
     b[8:12] = struct.pack('<I', _zlib.adler32(bytes(b[12:])) & 0xffffffff)
     return bytes(b)
+
+# ---- RESTORE THEMES (goes with defloat_dex): put each activity's real theme back into the binary AndroidManifest.xml, so a
+# floating-neutered clone no longer needs AppCloner's run-time fixTheme and does not crash on a non-AppCompat splash theme.
+# Pure in-place 4-byte edits (theme attribute data word), no structure/string-pool change, so the manifest byte size is kept.
+# restore_themes(manifest_bytes) -> (new_bytes, count); count == -1 means refuse (an activity carries AppCloner's substitute
+# theme but has no originalTheme to restore — build() then declines to ship that clone rather than guess).
+_ORIG_THEME_META = "com.applisto.appcloner.originalTheme"
+_SUBST_THEME     = 0x0103000B          # the system theme AppCloner substitutes onto every activity it rewrote
+def _axml_strings(d):
+    cnt = struct.unpack_from('<I', d, 16)[0]; flags = struct.unpack_from('<I', d, 24)[0]; so = struct.unpack_from('<I', d, 28)[0]
+    utf8 = bool(flags & 0x100); offs = struct.unpack_from('<%dI' % cnt, d, 36); pool = 8 + so; out = []
+    for o in offs:
+        p = pool + o
+        if utf8:
+            p += 2 if d[p] & 0x80 else 1
+            l = d[p]
+            if l & 0x80: l = ((l & 0x7f) << 8) | d[p + 1]; p += 2
+            else: p += 1
+            out.append(d[p:p + l].decode('utf-8', 'replace'))
+        else:
+            n = struct.unpack_from('<H', d, p)[0]; p += 2
+            if n & 0x8000: n = ((n & 0x7fff) << 16) | struct.unpack_from('<H', d, p)[0]; p += 2
+            out.append(d[p:p + n * 2].decode('utf-16-le', 'replace'))
+    return out
+def _axml_elements(d, S):
+    sz = struct.unpack_from('<I', d, 12)[0]; p = 8 + sz          # skip header + string pool
+    while p < len(d):
+        t, hs, csz = struct.unpack_from('<HHI', d, p)
+        if csz <= 0: break
+        if t == 0x0102:                                         # START_ELEMENT
+            nameidx = struct.unpack_from('<i', d, p + 20)[0]
+            acount = struct.unpack_from('<H', d, p + 28)[0]; ao = p + 16 + struct.unpack_from('<H', d, p + 24)[0]
+            attrs = []
+            for i in range(acount):
+                a = ao + i * 20
+                an = struct.unpack_from('<i', d, a + 4)[0]; rv = struct.unpack_from('<i', d, a + 8)[0]
+                typ = d[a + 15]; data = struct.unpack_from('<I', d, a + 16)[0]
+                attrs.append({'name': S[an] if 0 <= an < len(S) else '', 'type': typ, 'data': data, 'off': a + 16,
+                              'sval': S[rv] if (typ == 0x03 and 0 <= rv < len(S)) else None})
+            yield ('start', S[nameidx] if 0 <= nameidx < len(S) else '', attrs)
+        elif t == 0x0103:                                       # END_ELEMENT
+            yield ('end', '', [])
+        p += csz
+def restore_themes(d):
+    S = _axml_strings(d); b = bytearray(d); cur = None; depth = 0; n = 0
+    for k, name, attrs in _axml_elements(d, S):
+        if k == 'start':
+            depth += 1
+            if name in ('activity', 'activity-alias') and cur is None:
+                cur = {'theme': next((a for a in attrs if a['name'] == 'theme'), None), 'orig': None, 'depth': depth}
+            elif name == 'meta-data' and cur is not None:
+                nm = next((a for a in attrs if a['name'] == 'name'), None)
+                vl = next((a for a in attrs if a['name'] == 'value'), None)
+                if nm and nm['sval'] == _ORIG_THEME_META and vl is not None:
+                    if vl['type'] in (0x01, 0x10, 0x11):        # reference / int-dec / int-hex: the id is the data word
+                        cur['orig'] = vl['data']
+                    elif vl['type'] == 0x03 and vl['sval'] is not None:   # stored as a decimal string "2131952298"
+                        try: cur['orig'] = int(vl['sval'])
+                        except ValueError: cur['orig'] = None
+        elif k == 'end':
+            if cur is not None and depth == cur['depth']:
+                th = cur['theme']
+                if th and th['data'] == _SUBST_THEME:
+                    if not cur['orig']: return bytes(d), -1      # substitute theme but nothing to restore -> refuse
+                    struct.pack_into('<I', b, th['off'], cur['orig']); n += 1
+                cur = None
+            depth -= 1
+    return bytes(b), n
 
 # ---- FLOATING FIX (preferred over the neuter above): keep AppCloner's "Floating app" ENABLED and fix the one Android-12
 # crash instead of disabling floating. AppCloner's floating runtime lives in the encrypted asset assets/natives_sec_blob.dat
@@ -400,11 +472,23 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None, floating="fix"):
             maxn = max(maxn, int(nm[7:-4]))
     dex_name = "classes%d.dex" % (maxn + 1)
 
-    # Prefer FIXING floating (keep it on) over neutering it. If this yields patched asset bytes, we leave the floating gate
-    # in DefaultProvider untouched; otherwise we fall back to the neuter below so the clone still runs (floating off).
-    # floating="off" (below Android 12): never keep AppCloner floating on — always neuter, so clones open full-screen
+    # floating="fix" (Android 12): keep AppCloner "Floating app" ON and patch its one A12 crash in the secondary blob.
+    # floating="off" (every other Android): neuter floating (the gate flip in defloat_dex) AND restore the real activity
+    # themes into the manifest, so the neutered clone opens full-screen with its proper AppCompat theme (see defloat_dex).
     float_fix = fix_floating_asset(in_apk, tools_dir, work) if floating != "off" else None
-    defloated = False; floated_fixed = False
+    # Work out the manifest to write: verbatim by default; theme-restored when we are neutering a floating-built clone.
+    with zipfile.ZipFile(in_apk) as _zf:
+        manifest_out = _zf.read("AndroidManifest.xml")
+    _mani_orig = manifest_out
+    if floating == "off" and float_fix is None:
+        restored, nthemes = restore_themes(manifest_out)
+        if nthemes < 0:
+            print("FAIL: this clone uses AppCloner floating but an activity has no original theme to restore; left as it is")
+            return 1
+        if nthemes > 0:
+            manifest_out = restored
+            print("[theme-restore] put back %d activity themes for the floating-off build" % nthemes)
+    defloated = False; floated_fixed = False; themes_restored = (manifest_out != _mani_orig)
     srczip = zipfile.ZipFile(in_apk)
     for zi, data in entries:
         n = zi.filename
@@ -415,15 +499,20 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None, floating="fix"):
             raise SystemExit("source already has " + dex_name + " (dex count changed?) — rerun")
         if n == FLOAT_ASSET and float_fix is not None:                    # swap in the floating-A12-fixed secondary blob
             enc, ct = float_fix; add(n, enc, prefer_store=(ct == 0)); floated_fixed = True; continue
-        # AndroidManifest.xml is copied VERBATIM — hook mode never touches it (that's the whole point).
+        if n == "AndroidManifest.xml":                                    # verbatim unless theme-restored (same byte size)
+            if manifest_out != _mani_orig:
+                add(n, manifest_out, prefer_store=(zi.compress_type == 0))  # recompress the edited manifest cleanly
+            else:
+                write_entry(n, data, zi.compress_type, zi.CRC, zi.file_size)
+            continue
         if (n == "classes.dex" or (n.startswith("classes") and n.endswith(".dex") and n[7:-4].isdigit())):
             if n == assets_dex:
                 add(n, hooked_bytes, prefer_store=False); continue        # the onCreate-hooked dex
-            # Only neuter floating when we could NOT fix it; a successful fix keeps the gate on (floating works).
+            # Only neuter floating when we are not keeping it on (A12 fix); the gate flip pairs with the theme restore above.
             fixed = defloat_dex(srczip.read(n)) if float_fix is None else None
             if fixed is not None:
                 add(n, fixed, prefer_store=False); defloated = True; continue
-        # copy verbatim (preserve original compression + bytes), manifest included
+        # copy verbatim (preserve original compression + bytes)
         write_entry(n, data, zi.compress_type, zi.CRC, zi.file_size)
     add(dex_name, dex, prefer_store=False)      # our helper dex (static run)
 
@@ -437,7 +526,7 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None, floating="fix"):
     eocd = struct.pack("<IHHHHIIH", 0x06054b50, 0, 0, len(central), len(central), cd_size, cd_off, 0)
     out.write(eocd)
     open(out_apk, "wb").write(out.getvalue())
-    fl = " [floating FIXED — on]" if floated_fixed else (" [floating neutered]" if defloated else "")
+    fl = " [floating FIXED — on]" if floated_fixed else (" [floating neutered%s]" % (", themes restored" if themes_restored else "") if defloated else "")
     print("INJECTED %d entries -> %s (%d bytes) [hooked %s.onCreate, manifest untouched]%s"
           % (len(central), out_apk, out.tell(), HOST_CLASS, fl))
     return 0
