@@ -19,8 +19,12 @@ getprop(){ echo 99; }; t 'then remembered' "$(android_sdk)" 29
 # files that vanish or are empty between the look and the read
 : > "$T/.wbusy"; eval "$(sed -n '/^worker_guard(){/,/^}/p;' "$A" | head -5) :; }" 2>/dev/null
 ( worker_guard ) 2> "$T/e"; t 'empty busy file' "$(grep -c unbound "$T/e")" 0
-# v1.7.9, boot time in the heartbeat: a number when it can be read, empty (never a broken value) when it cannot
-eval "$(fn boot_at)"; t 'boot time is a number' "$([[ "$(boot_at)" =~ ^[0-9]+$ ]] && echo y)" y
-B1=$(boot_at); sleep 1; t 'and does not move' "$(boot_at)" "$B1"
-( sed(){ return 1; }; cut(){ return 1; }; printf '[%s]' "$(boot_at)" ) > "$T/o" 2> "$T/e"; t 'unreadable boot time is empty' "$(cat "$T/o")" '[]'; t 'without a strict-mode error' "$(grep -c unbound "$T/e")" 0
+# boot time in the heartbeat (v1.7.9; v1.8.0 adds when Android itself started, so a container phone's restart shows too)
+eval "$(fn boot_at)"; BT=$(sed -n 's/^btime //p' /proc/stat)
+root(){ echo '4242 (system server) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 6 0 0 20 0 30 0 123456 99 88 77'; }
+t 'boot time = kernel boot + Android start' "$(boot_at)" "$((BT + 1234))"
+root(){ echo '4242 (system_server) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 6 0 0 20 0 30 0 987654 99 88 77'; }
+t 'Android restarted: the reading moves' "$(boot_at)" "$((BT + 9876))"
+root(){ return 1; }; ( printf '[%s]' "$(boot_at)" ) > "$T/o" 2> "$T/e"; t 'Android start unreadable: nothing is sent' "$(cat "$T/o")" '[]'; t 'without a strict-mode error' "$(grep -c unbound "$T/e")" 0
+( sed(){ return 1; }; printf '[%s]' "$(boot_at)" ) > "$T/o" 2>> "$T/e"; t 'kernel boot unreadable: nothing is sent' "$(cat "$T/o")" '[]'
 echo "$ok passed, $bad failed"; [ "$bad" = 0 ]

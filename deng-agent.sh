@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-9"
-AGENT_LABEL="v1.7.9"
+AGENT_VERSION="2026.12.28-10"
+AGENT_LABEL="v1.8.0"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -527,8 +527,9 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     item=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" --argjson own "$([ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $own then {own:true} else {} end) + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)'); [ -z "$item" ] || list+="$item,"   # one clone that fails is left out, never the whole report
   done <<< "$raw"
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
+  [ -n "${BOOT_AT:-}" ] || BOOT_AT=$(boot_at)   # read once: it cannot change while this agent runs
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
-    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" --argjson rjs "$(rjs_json)" --arg keyage "$(key_age)" --arg boot "$(boot_at)" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips,rjs:$rjs} + (if $keyage != "" then {keyage:($keyage|tonumber)} else {} end) + (if ($boot|test("^[0-9]+$")) then {boot:($boot|tonumber)} else {} end)'
+    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" --argjson rjs "$(rjs_json)" --arg keyage "$(key_age)" --arg boot "${BOOT_AT:-}" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips,rjs:$rjs} + (if $keyage != "" then {keyage:($keyage|tonumber)} else {} end) + (if ($boot|test("^[0-9]+$")) then {boot:($boot|tonumber),bootv:2} else {} end)'
 }
 # Safety-net stops written by the monitor (~/.code616/trip/*.json): sent with every heartbeat for 2 hours, the website
 # tells the owner once (it remembers which ones it has seen).
@@ -542,13 +543,18 @@ trips_json(){ local d="${C616_CFG%/*}/trip" f out='' now; now=$(date +%s); [ -d 
   for f in "$d"/*.json; do [ -f "$f" ] || continue
     if [ $((now - $(stat -c %Y "$f" 2>/dev/null || echo 0))) -gt 7200 ]; then rm -f "$f"; continue; fi
     jq -ce . "$f" >/dev/null 2>&1 && out+="$(jq -c . "$f"),"; done; echo "[${out%,}]"; }
-# When this phone last started (seconds, by the phone's own clock): the same reading mon_heal goes by. Sent with every
-# heartbeat, so the website can tell a phone that restarted (its runs ended) from one whose reports only stopped for a
-# while (its clones kept running: their runs go on). Empty when it cannot be read; the website then goes without it.
-boot_at(){ local nb='' up=''
-  nb=$(sed -n 's/^btime //p' /proc/stat 2>/dev/null)
-  if ! [[ "$nb" =~ ^[0-9]+$ ]]; then nb=''; up=$(cut -d. -f1 /proc/uptime 2>/dev/null); [[ "$up" =~ ^[0-9]+$ ]] && nb=$(( $(date +%s) - up )); fi
-  printf '%s' "$nb"; }
+# When this phone last started (seconds, by the phone's own clock), sent with every heartbeat: the website tells a phone
+# that restarted (its runs ended) from one whose reports only stopped for a while (its clones kept running: their runs go
+# on). Many cloud phones are containers: the kernel's boot time is their host's and never moves when the phone itself
+# restarts (the owner's, Dec 28: "phone up 479h" right after a restart). So the reading is the kernel's boot time plus
+# how long after it Android's system_server started (ticks, 100 a second): that moves on a real restart, a container
+# restart and an Android restart alike, and every one of those closes all clones. Empty when either part cannot be read:
+# the website then goes without it, never with half a reading.
+boot_at(){ local nb='' st=''
+  nb=$(sed -n 's/^btime //p' /proc/stat 2>/dev/null); [[ "$nb" =~ ^[0-9]+$ ]] || return 0
+  st=$(root 'cat /proc/$(pidof system_server | cut -d" " -f1)/stat' 2>/dev/null | sed 's/.*) //' | awk '{print $20}')
+  [[ "$st" =~ ^[0-9]+$ ]] || return 0
+  printf '%s' "$(( nb + st / 100 ))"; }
 # CPU % (1-second sample of /proc/stat), RAM and /data storage in MB. Any value that
 # can't be read is sent as null so the site shows "—" instead of a wrong number.
 probe_sys(){
@@ -1736,7 +1742,7 @@ win_fix(){ local pkg="$1" up url WIN_UPD=1
 # on one that is playing. The first fixed clone of a phone must be seen back in the game before another one is touched, and a
 # clone that refused twice is left alone. The Termux monitor hands a clone over through winbad/ (may be fixed) and winreq/.
 WINS="$BASE/door/winauto"; WINB="${C616_CFG%/*}/winbad"; WINR="${C616_CFG%/*}/winreq"
-win_due(){ local n='' ap=''; win_bad "$1" || return 1; [ ! -s "$WINS/pending" ] || [ -f "$WINS/proven" ] || return 1
+win_due(){ local n='' ap=''; [ ! -f "$WINS/failed" ] || return 1; win_bad "$1" || return 1; [ ! -s "$WINS/pending" ] || [ -f "$WINS/proven" ] || return 1
   read -r n ap 2>/dev/null < "$WINS/no.$1"; [ "$ap" != "$(cat "$BASE/door/inj/$1" 2>/dev/null)" ] || [ "${n:-0}" -lt 2 ]; }
 win_auto(){ local p="$1" n='' ap='' t; allowed "$p" && win_due "$p" || return 0; mkdir -p "$WINS"
   # one at a time: a Start pressed while the hand-over is already fixing waits, then finds nothing left to do
@@ -1751,12 +1757,41 @@ win_auto(){ local p="$1" n='' ap='' t; allowed "$p" && win_due "$p" || return 0;
   if win_fix "$p" >/dev/null 2>&1; then rm -f "$WINS/no.$p"; printf '%s %s\n' "$p" "$(date +%s)" > "$WINS/pending"
   else read -r n _ 2>/dev/null < "$WINS/no.$p"; [[ "$n" =~ ^[0-9]+$ ]] || n=0; printf '%s %s\n' "$((n+1))" "$ap" > "$WINS/no.$p"; step_off "$p"; dlog "${p##*.}: window not fixed, opened as it was"; fi
   kill "$t" 2>/dev/null; wait "$t" 2>/dev/null; rm -rf "$WINS/lk"; return 0; }
+# A fixed clone that cannot open any more (v1.8.0; the owner's litesc crashed at Roblox's first screen for five hours after
+# its fix, Dec 28). How many times it crashed since a moment: Android's own crash list, read with root.
+win_crashes(){ local p="$1" c=''
+  c=$(date -d "@${2:-0}" '+%m-%d %H:%M:%S' 2>/dev/null) || c=''
+  root "logcat -b crash -d 2>/dev/null" 2>/dev/null | tail -n 4000 | awk -v c="$c" -v p="Process: $p," 'index($0, p) && (c == "" || ($1 " " $2) >= c) { n++ } END { print n + 0 }'; }
+win_reopen(){ local u=''; [ -f "$OFFD/$1" ] || [ "$(mon_on)" != true ] || { u=$(want_url "$1"); if [ -n "$u" ]; then rejoin_one "$1" "$u"; else open_one "$1"; fi; }; }
+# First its caches are emptied (an update in place leaves the old build's compiled code behind). If it still crashes, the
+# build it had before the fix is put back, in place and signed in as it was, and nothing on this phone is fixed by itself again.
+win_rescue(){ local p="$1" how="$2" t='' ap=''
+  mkdir "$WINS/lk" 2>/dev/null || return 0; echo "$BASHPID" > "$WINS/lk/pid"
+  ( while sleep 20; do busy_mark "$p"; done ) >/dev/null 2>&1 & t=$!; busy_mark "$p"
+  if root "pidof '$p'" >/dev/null 2>&1; then quiet_stop "$p"; sleep 1; fi
+  if [ "$how" = cache ]; then
+    dlog "${p##*.}: does not open after the window fix, emptying its caches"
+    root "rm -rf /data/data/$p/code_cache/* /data/data/$p/cache/* 2>/dev/null; true" >/dev/null 2>&1
+    printf '%s\n' "$(date +%s)" > "$WINS/try.$p"
+  else
+    dlog "${p##*.}: still does not open, putting back the build from before the window fix"
+    local WIN_UPD=1 WIN_BACK=1
+    if door_inject "$p" 1 >/dev/null 2>&1; then dlog "${p##*.}: the build from before the fix is back"; else dlog "${p##*.}: the build from before the fix could not be installed"; fi
+    ap=$(cat "$BASE/door/inj/$p" 2>/dev/null); printf '2 %s\n' "$ap" > "$WINS/no.$p"
+    : > "$WINS/failed"; rm -f "$WINS/pending" "$WINS/try.$p" "$WINB/$p"
+  fi
+  kill "$t" 2>/dev/null; wait "$t" 2>/dev/null; rm -rf "$WINS/lk"; win_reopen "$p"; return 0; }
 # every heartbeat: the fixed clone plays again -> the others may follow; then the hand-over with the Termux monitor
-win_tick(){ local p='' t='' s f u
-  if read -r p t 2>/dev/null < "$WINS/pending"; then
+win_tick(){ local p='' t='' s f u now since=''
+  if read -r p t 2>/dev/null < "$WINS/pending"; then now=$(date +%s); [[ "${t:-}" =~ ^[0-9]+$ ]] || t=0
     s=$(jq -r --arg p "$p" '.list[]? | select(.pkg==$p) | .state' <<<"$1" 2>/dev/null)
-    case "$s" in ingame|idle) [ $(( $(date +%s) - ${t:-0} )) -lt 90 ] || { : > "$WINS/proven"; rm -f "$WINS/pending"; dlog "${p##*.}: plays again after the window fix";  };;
-      '') [[ " ${APPS[*]} " == *" $p "* ]] || rm -f "$WINS/pending";; esac; fi
+    case "$s" in ingame|idle) [ $(( now - t )) -lt 90 ] || { : > "$WINS/proven"; rm -f "$WINS/pending" "$WINS/try.$p"; dlog "${p##*.}: plays again after the window fix";  };;
+      '') [[ " ${APPS[*]} " == *" $p "* ]] || rm -f "$WINS/pending" "$WINS/try.$p";;
+      *) read -r since 2>/dev/null < "$WINS/try.$p"; [[ "${since:-}" =~ ^[0-9]+$ ]] || since=$t
+        u=$(cat "$WINS/lk/pid" 2>/dev/null); if [[ "$u" =~ ^[0-9]+$ ]] && ! kill -0 "$u" 2>/dev/null; then rm -rf "$WINS/lk"; fi   # a rescue that died
+        if [ $(( now - since )) -ge 150 ] && [ ! -f "$OFFD/$p" ] && [ ! -d "$WINS/lk" ]; then
+          if [ "$(win_crashes "$p" "$since")" -ge 3 ] || { [ $(( now - since )) -ge 1800 ] && [ "$s" = opening ]; }; then
+            if [ -f "$WINS/try.$p" ]; then ( win_rescue "$p" back ) >/dev/null 2>&1 & else ( win_rescue "$p" cache ) >/dev/null 2>&1 & fi; fi; fi;; esac; fi
   for p in "${APPS[@]}"; do if win_due "$p"; then [ -f "$WINB/$p" ] || { mkdir -p "$WINB"; : > "$WINB/$p"; }; else rm -f "$WINB/$p"; fi; done
   for f in "$WINR"/*; do [ -f "$f" ] || continue; p=${f##*/}; rm -f "$f"; [[ " ${APPS[*]} " == *" $p "* ]] || continue
     ( win_auto "$p"; [ -f "$OFFD/$p" ] || [ "$(mon_on)" != true ] || { u=$(want_url "$p"); if [ -n "$u" ]; then rejoin_one "$p" "$u"; else open_one "$p"; fi; } ) >/dev/null 2>&1 &
@@ -1793,6 +1828,7 @@ door_inject(){ local lk="$BASE/door/inj.lk" h rc k=''; mkdir -p "$BASE/door"
 door_build(){
   local pkg="$1" force="${2:-0}" D="$BASE/door" W="$BASE/door/w-inj" uid fmode; uid=$(id -u)
   fmode=off; is_a12 && fmode=fix   # AppCloner floating: kept ON only on Android 12, off everywhere else
+  [ "${WIN_BACK:-}" = 1 ] && fmode=fix   # win_rescue: the build a clone had before its window fix
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
   # W = this function's OWN scratch dir for the volatile in/out/signed apks, separate from door_bake's, so the two can
@@ -3350,10 +3386,13 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
     echo "  prefs.xml entries:"; root "cat /data/data/$p/shared_prefs/prefs.xml 2>/dev/null" | grep -oE '<[a-z]+ name="[^"]+"' | sed -E 's/<([a-z]+) name="([^"]+)"/    \1 \2/' | head -25
   done
   echo; echo "===== WINDOW FIX ====="; for p in "${APPS[@]}"; do echo "${p##*.}: $(win_bad "$p" && echo 'needs the fix' || echo ok) $(cat "$WINS/no.$p" 2>/dev/null | cut -d' ' -f1 | sed 's/$/ failed tries/')"; done
-  echo "waiting to see play: $(cat "$WINS/pending" 2>/dev/null || echo none), proven on this phone: $([ -f "$WINS/proven" ] && echo yes || echo no)"
+  echo "waiting to see play: $(cat "$WINS/pending" 2>/dev/null || echo none), proven on this phone: $([ -f "$WINS/proven" ] && echo yes || echo no), given up on this phone: $([ -f "$WINS/failed" ] && echo yes || echo no), caches emptied: $(cat "$WINS"/try.* 2>/dev/null | tr '\n' ' ')"
+  grep -E 'window|float-fix|injected clone|install failed|does not open|before the fix' "$BASE/agent.log" 2>/dev/null | tail -n 25 | cut -c1-200
   echo; echo "===== CLONES THAT DO NOT FINISH OPENING (read-only; long values cut) ====="
   local cut_v='s/_\|WARNING[^ "<]*/<cookie>/g; s/[A-Za-z0-9_+\/=-]{60,}/<long>/g'
-  echo "-- crash buffer"; root "logcat -b crash -d -t 120 2>/dev/null" 2>/dev/null | sed -E "$cut_v" | cut -c1-260
+  # the same crash repeats every few seconds: the first two of each app in full, then only how many there were
+  local crash1='BEGIN { show = 1 } /FATAL EXCEPTION/ { hold = $0; have = 1; next } /Process: / { k = $0; sub(/.*Process: /, "", k); sub(/,.*/, "", k); n[k]++; show = (n[k] <= 2); if (have && show) print hold; have = 0; if (show) print; next } { if (have) { if (show) print hold; have = 0 } if (show) print } END { for (k in n) print "   " k ": " n[k] " crashes in this list" }'
+  echo "-- crash buffer"; root "logcat -b crash -d 2>/dev/null" 2>/dev/null | tail -n 1500 | awk "$crash1" | tail -n 160 | sed -E "$cut_v" | cut -c1-260
   echo "-- crashes and hangs Android kept"
   root "for t in data_app_crash data_app_native_crash data_app_anr; do echo \"[\$t]\"; timeout 15 dumpsys dropbox --print \$t 2>/dev/null | tail -n 60; done; ls -lt /data/tombstones 2>/dev/null | head -8" 2>/dev/null | sed -E "$cut_v" | cut -c1-260
   for p in "${APPS[@]}"; do echo "--- ${p##*.}: $(door_injected "$p" && echo 'rebuilt by DENG' || echo original), its account is remembered: $([ -s "$BASE/.acct/$p" ] && echo yes || echo no)"
