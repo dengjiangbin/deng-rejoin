@@ -475,7 +475,10 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None, floating="fix"):
     # floating="fix" (Android 12): keep AppCloner "Floating app" ON and patch its one A12 crash in the secondary blob.
     # floating="off" (every other Android): neuter floating (the gate flip in defloat_dex) AND restore the real activity
     # themes into the manifest, so the neutered clone opens full-screen with its proper AppCompat theme (see defloat_dex).
-    float_fix = fix_floating_asset(in_apk, tools_dir, work) if floating != "off" else None
+    # floating="keep" (below Android 12, v1.8.2): AppCloner's floating is left exactly as the clone has it. No patch, no
+    # neuter, no theme edit: only our provider goes in. That is the window members had before DENG touched floating; the
+    # A12 patch made it unselectable there, and "off" opens the clone full screen (owner's litesc, Dec 28).
+    float_fix = fix_floating_asset(in_apk, tools_dir, work) if floating == "fix" else None
     # Work out the manifest to write: verbatim by default; theme-restored when we are neutering a floating-built clone.
     with zipfile.ZipFile(in_apk) as _zf:
         manifest_out = _zf.read("AndroidManifest.xml")
@@ -509,7 +512,7 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None, floating="fix"):
             if n == assets_dex:
                 add(n, hooked_bytes, prefer_store=False); continue        # the onCreate-hooked dex
             # Only neuter floating when we are not keeping it on (A12 fix); the gate flip pairs with the theme restore above.
-            fixed = defloat_dex(srczip.read(n)) if float_fix is None else None
+            fixed = defloat_dex(srczip.read(n)) if floating == "off" and float_fix is None else None
             if fixed is not None:
                 add(n, fixed, prefer_store=False); defloated = True; continue
         # copy verbatim (preserve original compression + bytes)
@@ -526,7 +529,7 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None, floating="fix"):
     eocd = struct.pack("<IHHHHIIH", 0x06054b50, 0, 0, len(central), len(central), cd_size, cd_off, 0)
     out.write(eocd)
     open(out_apk, "wb").write(out.getvalue())
-    fl = " [floating FIXED — on]" if floated_fixed else (" [floating neutered%s]" % (", themes restored" if themes_restored else "") if defloated else "")
+    fl = " [floating FIXED — on]" if floated_fixed else (" [floating neutered%s]" % (", themes restored" if themes_restored else "") if defloated else (" [floating kept as cloned]" if floating == "keep" else ""))
     print("INJECTED %d entries -> %s (%d bytes) [hooked %s.onCreate, manifest untouched]%s"
           % (len(central), out_apk, out.tell(), HOST_CLASS, fl))
     return 0

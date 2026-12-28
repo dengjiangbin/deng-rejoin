@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.28-11"
-AGENT_LABEL="v1.8.1"
+AGENT_VERSION="2026.12.28-12"
+AGENT_LABEL="v1.8.2"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1071,8 +1071,23 @@ write_script_file(){ # name file [delta|arceus|'']   (byte-exact copy into that 
   [ "$n" -gt 0 ]
 }
 write_script(){ local tmp="$BASE/.push.$$.$RANDOM" rc; printf '%s' "$2" > "$tmp"; write_script_file "$1" "$tmp" "${3:-}"; rc=$?; rm -f "$tmp"; return $rc; }
+# Arceus X copies what is in Autoexec into its own "Script Hub" folder and keeps running it from there: a script removed
+# from Autoexec alone was still executed (owner's DEV, Dec 28). So a removal also takes the copy in Script Hub, and
+# hub_tidy clears the copies of scripts DENG synced on this phone before and that are gone from Autoexec now. Only names
+# DENG itself put there ($BASE/scr.known, seeded once from the agent log): a member's own Script Hub files are never touched.
+arx_hubs(){ local a; { printf '%s\n' "$ARX_AUTO"; arx_autos; } | while IFS= read -r a; do [ -n "$a" ] && printf '%s\n' "${a%/*}/Script Hub"; done | sort -u; }
 remove_script(){ local name="${1%.lua}" dir; script_ok "$name" || return 1
-  while IFS= read -r dir; do [ -n "$dir" ] && root "rm -f '$dir/$name.lua'" >/dev/null 2>&1; done < <(script_dirs); true; }
+  while IFS= read -r dir; do [ -n "$dir" ] && root "rm -f '$dir/$name.lua'" >/dev/null 2>&1; done < <(script_dirs; arx_hubs); true; }
+hub_tidy(){ # $1 = names in Autoexec or wanted now, one per line
+  local K="$BASE/scr.known" name h cmd='' gone=''
+  [ -f "$K" ] || { grep -oE '[↓↑] script [A-Za-z0-9_][A-Za-z0-9._-]{0,39}' "$BASE/agent.log" 2>/dev/null | awk '{print $3}' | sort -u > "$K"; }
+  printf '%s\n' "$1" | grep . >> "$K"; sort -u -o "$K" "$K" 2>/dev/null
+  gone=$(grep -vxF -f <(printf '%s\n' "$1" | grep .; echo .) "$K" 2>/dev/null) || true
+  [ -n "$gone" ] || return 0
+  while IFS= read -r name; do script_ok "$name" || continue
+    while IFS= read -r h; do [ -n "$h" ] && cmd+="rm -f '$h/$name.lua'; "; done < <(arx_hubs); done <<< "$gone"
+  [ -z "$cmd" ] || root "$cmd" >/dev/null 2>&1
+  printf '%s\n' "$1" | grep . | sort -u > "$K"; return 0; }
 # "name md5" for every script on this cloud phone (union of all clones).
 local_scripts(){ local cmd='' d t   # each folder quoted on its own: "Arceus X" has a space in it
   while IFS= read -r d; do [ -n "$d" ] || continue; t=d; { [ "$d" = "$ARX_AUTO" ] || is_arx_auto "$d"; } && t=a
@@ -1728,10 +1743,17 @@ door_refresh(){ local p="$1" rev ap carries
 # theme crash above); the current injector's off build (neuter + themes restored) is correct, so once a clone carries this
 # agent's injector rev it is never bad again — no churn loop. A clone cloned WITHOUT floating was always fine below A12.
 # The floating-built answer is read once from the cached clean original and kept per installed app.
+# v1.8.2: the right build below Android 12 is floating exactly as AppCloner cloned it (dengject "keep"): "off" plays but
+# opens full screen (owner's litesc, Dec 28 23:42). Two wrong builds went to every phone at once before, so this one is
+# switched on per phone by the website (heartbeat answer .wk, kept in $BASE/.winkeep): the owner's phone first. With it on
+# the injector rev is 4 there, so every floating clone built before gets the keep build in place, one clone first, with the
+# same rescue. Without it this agent behaves exactly like v1.8.1.
+win_keep(){ local s; s=$(android_sdk); [ "$s" -gt 0 ] 2>/dev/null && [ "$s" -lt 31 ] && [ "$(cat "$BASE/.winkeep" 2>/dev/null)" = 1 ]; }
+inj_rev(){ if win_keep; then echo 4; else echo "$INJECTOR_REV"; fi; }
 win_bad(){ local p="$1" D="$BASE/door" ap was='' v='' rev sdk
   [ -s "$D/inj/$p" ] && [ -s "$D/orig/$p.apk" ] && [ -s "$D/deng.jks" ] || return 1
   sdk=$(android_sdk); [ "$sdk" -gt 0 ] && [ "$sdk" -lt 31 ] || return 1
-  rev=$(cat "$D/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -lt "$INJECTOR_REV" ] 2>/dev/null || return 1   # current injector → ok
+  rev=$(cat "$D/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -lt "$(inj_rev)" ] 2>/dev/null || return 1   # current injector → ok
   ap=$(cat "$D/inj/$p"); { read -r was; read -r v; } 2>/dev/null < "$D/inj/$p.win"
   if [ "$was" != "$ap" ]; then
     v=$(python3 -c 'import sys,zipfile
@@ -1756,7 +1778,7 @@ win_fix(){ local pkg="$1" up url WIN_UPD=1
 WINS="$BASE/door/winauto"; WINB="${C616_CFG%/*}/winbad"; WINR="${C616_CFG%/*}/winreq"
 win_due(){ local n='' ap=''
   read -r n 2>/dev/null < "$WINS/rev"
-  if [ "${n:-0}" != "$INJECTOR_REV" ] && [ ! -s "$WINS/pending" ]; then mkdir -p "$WINS"; rm -f "$WINS/failed" "$WINS/proven" "$WINS"/no.*; echo "$INJECTOR_REV" > "$WINS/rev"; fi; n=''
+  local ir; ir=$(inj_rev); if [ "${n:-0}" != "$ir" ] && [ ! -s "$WINS/pending" ]; then mkdir -p "$WINS"; rm -f "$WINS/failed" "$WINS/proven" "$WINS"/no.*; echo "$ir" > "$WINS/rev"; fi; n=''
   [ ! -f "$WINS/failed" ] || return 1; win_bad "$1" || return 1; [ ! -s "$WINS/pending" ] || [ -f "$WINS/proven" ] || return 1
   read -r n ap 2>/dev/null < "$WINS/no.$1"; [ "$ap" != "$(cat "$BASE/door/inj/$1" 2>/dev/null)" ] || [ "${n:-0}" -lt 2 ]; }
 win_auto(){ local p="$1" n='' ap='' t; allowed "$p" && win_due "$p" || return 0; mkdir -p "$WINS"
@@ -1834,7 +1856,7 @@ door_inject(){ local lk="$BASE/door/inj.lk" h rc k=''; mkdir -p "$BASE/door"
   return $rc; }
 door_build(){
   local pkg="$1" force="${2:-0}" D="$BASE/door" W="$BASE/door/w-inj" uid fmode; uid=$(id -u)
-  fmode=off; is_a12 && fmode=fix   # below A12: floating off (neutered) with the real themes restored; A12: floating kept on with its crash patched
+  fmode=off; is_a12 && fmode=fix; win_keep && fmode=keep   # A12: floating on with its crash patched; below A12 with the website's go: floating exactly as cloned; else off with the real themes
   [ "${WIN_BACK:-}" = 1 ] && fmode=fix   # win_rescue: the build a clone had before its window fix (it is known to play)
   allowed "$pkg" || { echo 'unknown clone'; return 1; }
   is_clone "$pkg" || { echo "${pkg##*.}: not one of our clones"; return 1; }
@@ -1859,6 +1881,8 @@ door_build(){
   step_prep "$pkg" tools 0 10 4
   door_tools || { dlog "${pkg##*.}: tool setup failed (need keytool, apksigner)"; echo 'tools missing'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { dlog 'fetch dengject.py failed'; echo fail; return 1; }
+  # an older copy of the build tool (a download cache that lags) reads "keep" as the Android 12 patch: never build with it
+  [ "$fmode" != keep ] || grep -q 'floating == "keep"' "$D/dengject.py" 2>/dev/null || { dlog "${pkg##*.}: the build tool on the download server is not the new one yet, clone left as it is"; echo fail; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { dlog 'fetch door dex failed'; echo fail; return 1; }
   # smali/baksmali (self-contained, ~2MB each) for the in-dex onCreate hook — cached after the first fetch, run with the phone's java
   [ -s "$D/baksmali.jar" ] || curl -fsSL -m 180 "$DOOR_RAW/tools/baksmali.jar" -o "$D/baksmali.jar" 2>/dev/null || { dlog 'fetch baksmali failed'; echo fail; return 1; }
@@ -1896,7 +1920,7 @@ door_build(){
     root "cp '$D/orig/$pkg.apk' '$t' && chmod 644 '$t' && pm install -d -g '$t' 2>&1; rm -f '$t'" 2>&1 | grep -q '^Success' && dlog "${pkg##*.}: original apk put back" || dlog "${pkg##*.}: the original apk did not install either"; fi
   if grep -q '^Success' <<<"$out"; then step_prep "$pkg" ''; rm -f "$BASE/exec/$pkg".* 2>/dev/null; DOORJ_T[$pkg]=0
     mkdir -p "$BASE/door/inj"; root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1 > "$BASE/door/inj/$pkg"   # mark injected (path self-invalidates on reinstall)
-    printf '%s' "$INJECTOR_REV" > "$BASE/door/inj/$pkg.rev"   # stamp the injector rev this door was built at (for stale-rebuild on Start)
+    printf '%s' "$(inj_rev)" > "$BASE/door/inj/$pkg.rev"   # stamp the injector rev this door was built at (for stale-rebuild on Start)
     door_grant "$pkg"; dlog "${pkg##*.}: ✓ injected clone installed (+ all-files access granted)"; echo injected; return 0; fi
   dlog "${pkg##*.}: install failed — $(grep -o 'INSTALL_[A-Z_]*' <<<"$out" | head -1)"; echo 'install failed'; return 1
 }
@@ -1971,8 +1995,9 @@ door_bake(){
   [ "$need" = 1 ] || { echo 'all selected packages already baked or prepared'; return 0; }
   door_tools_lite || { echo 'tool setup failed (need python)'; return 1; }
   local D="$BASE/door" W="$BASE/door/w-bake" uid fmode; uid=$(id -u); mkdir -p "$D" "$W"   # W: bake's own scratch dir (see door_inject)
-  fmode=off; is_a12 && fmode=fix   # the same in baked clones
+  fmode=off; is_a12 && fmode=fix; win_keep && fmode=keep   # the same in baked clones
   curl -fsSL -m 180 "$DOOR_RAW/tools/dengject.py" -o "$D/dengject.py" 2>/dev/null || { echo 'fetch dengject.py failed'; return 1; }
+  [ "$fmode" != keep ] || grep -q 'floating == "keep"' "$D/dengject.py" 2>/dev/null || { echo 'the build tool on the download server is not the new one yet'; return 1; }
   curl -fsSL -m 180 "$DOOR_RAW/tools/door-classes.dex" -o "$D/door.dex" 2>/dev/null || { echo 'fetch door dex failed'; return 1; }
   [ -s "$D/baksmali.jar" ] || curl -fsSL -m 180 "$DOOR_RAW/tools/baksmali.jar" -o "$D/baksmali.jar" 2>/dev/null || { echo 'fetch baksmali failed'; return 1; }
   [ -s "$D/smali.jar" ]   || curl -fsSL -m 180 "$DOOR_RAW/tools/smali.jar"   -o "$D/smali.jar"   2>/dev/null || { echo 'fetch smali failed'; return 1; }
@@ -3192,6 +3217,7 @@ sync_now(){
       say "↑ script $name"
     fi
   done
+  [ -z "$sdl" ] || hub_tidy "$(printf '%s\n' "${!N[@]}" "${!PKN[@]}" "${!R[@]}")"   # Arceus X: copies of scripts that are gone leave its Script Hub too
   if [ ${#puts[@]} -gt 0 ] || [ ${#dels[@]} -gt 0 ]; then
     local pj='[]' f="$BASE/.up.$$"
     for name in "${puts[@]}"; do local_script_file "$name" "$f" || continue
@@ -3393,7 +3419,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
     echo "  prefs.xml entries:"; root "cat /data/data/$p/shared_prefs/prefs.xml 2>/dev/null" | grep -oE '<[a-z]+ name="[^"]+"' | sed -E 's/<([a-z]+) name="([^"]+)"/    \1 \2/' | head -25
   done
   echo; echo "===== WINDOW FIX ====="; for p in "${APPS[@]}"; do echo "${p##*.}: $(win_bad "$p" && echo 'needs the fix' || echo ok) $(cat "$WINS/no.$p" 2>/dev/null | cut -d' ' -f1 | sed 's/$/ failed tries/')"; done
-  echo "waiting to see play: $(cat "$WINS/pending" 2>/dev/null || echo none), proven on this phone: $([ -f "$WINS/proven" ] && echo yes || echo no), given up on this phone: $([ -f "$WINS/failed" ] && echo yes || echo no), injector rev: $(cat "$WINS/rev" 2>/dev/null || echo none)/$INJECTOR_REV"
+  echo "waiting to see play: $(cat "$WINS/pending" 2>/dev/null || echo none), proven on this phone: $([ -f "$WINS/proven" ] && echo yes || echo no), given up on this phone: $([ -f "$WINS/failed" ] && echo yes || echo no), injector rev: $(cat "$WINS/rev" 2>/dev/null || echo none)/$(inj_rev), floating kept as cloned: $(win_keep && echo yes || echo no)"
   grep -E 'window|float-fix|injected clone|install failed|does not open|before the fix' "$BASE/agent.log" 2>/dev/null | tail -n 25 | cut -c1-200
   echo; echo "===== CLONES THAT DO NOT FINISH OPENING (read-only; long values cut) ====="
   local cut_v='s/_\|WARNING[^ "<]*/<cookie>/g; s/[A-Za-z0-9_+\/=-]{60,}/<long>/g'
@@ -3808,6 +3834,7 @@ loop(){
     if [ "$HTTP" = 200 ] && [ $((tick % 3)) = 1 ]; then cookie_scan_tick; fi   # check a fresh cookie upload fast, in the background
     if [ "$HTTP" = 200 ]; then
       rev=$(jq -r '.config.rev // -1' <<<"$body")
+      case "$(jq -r '.wk // empty' <<<"$body" 2>/dev/null)" in 1) [ "$(cat "$BASE/.winkeep" 2>/dev/null)" = 1 ] || echo 1 > "$BASE/.winkeep";; 0) [ ! -f "$BASE/.winkeep" ] || rm -f "$BASE/.winkeep";; esac
       [ "$rev" != "$LAST_REV" ] && pull_and_sync
       # the newest Start/Stop of this batch is known before any of it runs (two Starts at once = one Start)
       while IFS=$'\t' read -r id act pl; do grp=$(cmd_group "$act" "$pl")

@@ -27,5 +27,15 @@ who(){ jq -r .Username "$st/appStorage.json" 2>/dev/null || echo NONE; }; un(){ 
 : > "$T/refuse"; o=$(win_fix "$P" 2>"$T/err"); ok "Android refuses: error, nothing changed" "$? $(un) $(who) $(cat "$T/cur") $(btn)" "1 0 Bob_1 $T/app1.apk show"
 rm -f "$T/refuse"; : > "$T/ev"; o=$(win_fix "$P" 2>>"$T/err"); ok "fixed: no uninstall, still signed in, button gone" "$? $(un) $(who) $(btn)" "0 0 Bob_1 hide"
 ok "account saved first, then back in the game" "$(tr '\n' ' ' < "$T/ev")" "bank rejoin "; ok "floating off (neutered) in the new build" "$(cat "$T/args")" off
+# v1.8.2: once the website says so (.wk -> .winkeep), a clone fixed before is due again and gets floating exactly as cloned
+ok "without the website's go: nothing more to do" "$(btn) $(inj_rev)" "hide 3"
+echo 1 > "$BASE/.winkeep"; ok "with it: the fixed clone is due again" "$(btn) $(inj_rev)" "show 4"
+cat > "$T/bin/curl" <<C
+#!/usr/bin/env bash
+while [ \$# -gt 0 ]; do [ "\$1" = -o ] && echo 'import sys; open(sys.argv[2],"w").write("x"); open("$T/args","w").write(sys.argv[6])  # floating == "keep"' > "\$2"; shift; done
+C
+: > "$T/ev"; o=$(win_fix "$P" 2>>"$T/err"); ok "rebuilt in place with floating kept as cloned" "$? $(un) $(who) $(btn) $(cat "$T/args") $(cat "$D/inj/$P.rev")" "0 0 Bob_1 hide keep 4"
+printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && echo "import sys" > "$2"; shift; done\n' > "$T/bin/curl"; echo 3 > "$D/inj/$P.rev"
+o=$(win_fix "$P" 2>>"$T/err"); ok "an old copy of the build tool is never used for it" "$? $(btn)" "1 show"; rm -f "$BASE/.winkeep"
 ok "no strict-mode errors" "$(grep -c 'unbound\|integer expression' "$T/err")" 0; [ $F = 0 ] || tail -5 "$T/err" "$T/.deng-rejoin/agent.log"
 exit $F

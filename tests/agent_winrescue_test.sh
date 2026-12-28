@@ -8,6 +8,7 @@ BASE=$T; C616_CFG=$T/cfg/x; OFFD=$T/off; mkdir -p "$T/cfg" "$OFFD" "$T/door/inj"
 APPS=(com.a com.b); P=com.a; NOW=$(date +%s)
 dlog(){ echo "$*" >> "$T/log"; }; mon_on(){ echo true; }; allowed(){ return 0; }
 for f in win_due win_crashes win_reopen win_rescue win_tick; do eval "$(fn $f)"; done
+android_sdk(){ echo 29; }; eval "$(grep -E '^(win_keep|inj_rev)\(\)' "$A")"
 ST(){ printf '{"list":[{"pkg":"com.a","state":"%s"},{"pkg":"com.b","state":"ingame"}]}' "$1"; }
 # --- how many crashes since a moment
 L(){ printf '%s 100 100 E AndroidRuntime: FATAL EXCEPTION: main\n%s 100 100 E AndroidRuntime: Process: %s, PID: 100\n' "$(date -d "@$1" '+%m-%d %H:%M:%S.000')" "$(date -d "@$1" '+%m-%d %H:%M:%S.000')" "$2"; }
