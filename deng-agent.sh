@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.29-2"
-AGENT_LABEL="v1.8.4"
+AGENT_VERSION="2026.12.29-3"
+AGENT_LABEL="v1.8.5"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1757,7 +1757,9 @@ door_refresh(){ local p="$1" rev ap carries
 # switched on per phone by the website (heartbeat answer .wk, kept in $BASE/.winkeep): the owner's phone first. With it on
 # the injector rev is 4 there, so every floating clone built before gets the keep build in place, one clone first, with the
 # same rescue. Without it this agent behaves exactly like v1.8.1.
-win_keep(){ local s; s=$(android_sdk); [ "$s" -gt 0 ] 2>/dev/null && [ "$s" -lt 31 ] && [ "$(cat "$BASE/.winkeep" 2>/dev/null)" = 1 ]; }
+# v1.8.5 (owner, Dec 29, after DEV proved it): the same on Android 13 and newer. Floating is the clone maker's work on every
+# version but Android 12 (31, 32), where it still gets the crash patch; everywhere else DENG only adds the door.
+win_keep(){ local s; s=$(android_sdk); [ "$s" -gt 0 ] 2>/dev/null || return 1; case "$s" in 31|32) return 1;; esac; [ "$(cat "$BASE/.winkeep" 2>/dev/null)" = 1 ]; }
 inj_rev(){ if win_keep; then echo 4; else echo "$INJECTOR_REV"; fi; }
 # v1.8.4, the cause at last (owner's DEV report, Dec 29): the Android 12 patch reused a register that the floating code needs
 # further down as a window type, so every main window of a patched clone became an OVERLAY. Overlays ignore task order: a
@@ -1780,7 +1782,7 @@ print(int("assets/natives_sec_blob.dat" in n and any(x.endswith(".dex") and b"Lc
     mkdir -p "$D/inj"; printf '%s\n%s\n' "$ap" "$v" > "$D/inj/$p.pat"; fi
   [ "$v" = 1 ]; }
 win_bad(){ local p="$1" D="$BASE/door" ap was='' v='' rev sdk
-  sdk=$(android_sdk); [ "$sdk" -gt 0 ] && [ "$sdk" -lt 31 ] || return 1
+  sdk=$(android_sdk); [ "$sdk" -gt 0 ] && { [ "$sdk" -lt 31 ] || win_keep; } || return 1   # v1.8.5: Android 13 and newer too, once the website says keep (never 12)
   [ -s "$D/inj/$p" ] && [ -s "$D/orig/$p.apk" ] && door_clean_orig "$p" || { win_bad_now "$p"; return; }
   [ -s "$D/deng.jks" ] || return 1
   rev=$(cat "$D/inj/$p.rev" 2>/dev/null); [ "${rev:-0}" -lt "$(inj_rev)" ] 2>/dev/null || return 1   # current injector → ok

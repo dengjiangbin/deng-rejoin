@@ -52,5 +52,12 @@ ok "the pulled apk is not kept as a clean original" "$(ls "$D/orig/" | grep -c "
 echo "$T/app3.apk" > "$T/cur"; rm -f "$D/inj/$P" "$D/inj/$P.rev" "$D/inj/$P.pat"
 printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && echo "import sys; print(\\"REFLOATED NOTHING_TO_REFLOAT\\"); print(\\"NOTHING_TO_REFLOAT\\"); sys.exit(3)" > "$2"; shift; done\n' > "$T/bin/curl"
 o=$(win_fix "$P" 2>>"$T/err"); ok "nothing to repair: marked done, not installed again" "$? $(btn) $(cat "$T/cur")" "0 hide $T/app3.apk"; rm -f "$BASE/.winkeep"
+# v1.8.5: Android 13 and newer follow the same rule once the website says keep; Android 12 never does
+vk(){ ANDROID_SDK=$1; win_keep && echo keep || echo no; }
+echo 1 > "$BASE/.winkeep"; ok "keep by version (10, 12, 12L, 13, 15)" "$(vk 29) $(vk 31) $(vk 32) $(vk 33) $(vk 35)" "keep no no keep keep"
+rm -f "$BASE/.winkeep"; ok "no keep without the website's go" "$(vk 29) $(vk 34)" "no no"
+rm -f "$D/inj/$P.rev" "$D/inj/$P.win"; mk "$D/orig/$P.apk" clean; echo "$T/app1.apk" > "$D/inj/$P"
+ANDROID_SDK=34; ok "Android 14 without the go: clone left alone" "$(btn)" hide; echo 1 > "$BASE/.winkeep"; ok "Android 14 with the go: due for the keep build" "$(btn)" show
+ANDROID_SDK=31; ok "Android 12: untouched by this" "$(btn) $(inj_rev)" "hide $INJECTOR_REV"; ANDROID_SDK=; rm -f "$BASE/.winkeep"
 ok "no strict-mode errors" "$(grep -c 'unbound\|integer expression' "$T/err")" 0; [ $F = 0 ] || tail -5 "$T/err" "$T/.deng-rejoin/agent.log"
 exit $F
