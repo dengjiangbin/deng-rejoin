@@ -3581,6 +3581,36 @@
       .code-row { flex-direction:column; }
       .btn-copy { padding:10px; }
     }
+    /* Auto Trade (Test) */
+    .inventory-panel--autotrade { padding-top:6px; }
+    .autotrade-card { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-lg); padding:20px; display:flex; flex-direction:column; gap:14px; }
+    .autotrade-head h2 { font-size:1.15rem; font-weight:750; color:var(--text); }
+    .autotrade-head p { margin-top:6px; font-size:.86rem; color:var(--muted); line-height:1.5; }
+    .autotrade-form { display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; }
+    .autotrade-field { display:flex; flex-direction:column; gap:6px; flex:1 1 220px; min-width:0; font-size:.8rem; color:var(--muted); font-weight:600; }
+    .autotrade-field select { width:100%; min-height:42px; padding:8px 10px; background:var(--bg); color:var(--text); border:1.5px solid var(--border); border-radius:var(--radius); font-family:var(--font); font-size:.88rem; }
+    .autotrade-field select:focus { outline:none; border-color:var(--accent); }
+    .autotrade-actions { display:flex; gap:8px; flex-wrap:wrap; }
+    .autotrade-actions .btn { padding:10px 16px; font-size:.85rem; }
+    .autotrade-actions .btn[disabled] { opacity:.45; cursor:not-allowed; }
+    .autotrade-status { font-size:.86rem; color:var(--muted); min-height:1.2em; }
+    .autotrade-status[data-tone="ok"] { color:var(--success); }
+    .autotrade-status[data-tone="fail"] { color:var(--danger); }
+    .autotrade-status[data-tone="warn"] { color:var(--warn); }
+    .autotrade-scripts { display:flex; flex-direction:column; gap:10px; }
+    .autotrade-script-box { background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius); padding:10px; display:flex; flex-direction:column; gap:8px; }
+    .autotrade-script-box__head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:.82rem; }
+    .autotrade-script-box__head strong { color:var(--text); }
+    .autotrade-script-box__head span { color:var(--muted); font-family:'JetBrains Mono',monospace; font-size:.78rem; }
+    .autotrade-script-box__head .btn-copy { margin-left:auto; }
+    .autotrade-script-box textarea { width:100%; resize:vertical; }
+    .autotrade-log-wrap { border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; background:var(--bg); }
+    .autotrade-log-head { padding:8px 12px; font-size:.78rem; font-weight:700; color:var(--muted); border-bottom:1px solid var(--border); text-transform:uppercase; letter-spacing:.04em; }
+    .autotrade-log { list-style:none; margin:0; padding:6px 12px; max-height:240px; overflow:auto; display:flex; flex-direction:column; gap:4px; }
+    .autotrade-log__item { font-family:'JetBrains Mono',monospace; font-size:.76rem; color:var(--muted); padding:3px 0; border-bottom:1px dashed rgba(255,255,255,.05); word-break:break-word; }
+    .autotrade-log__item.is-ok { color:#86efac; }
+    .autotrade-log__item.is-fail { color:#fca5a5; }
+    @media (max-width:640px) { .autotrade-card { padding:14px; } .autotrade-actions { width:100%; } .autotrade-actions .btn { flex:1; } }
   </style>
 </head>
 <body class="<%= (typeof apkEmbed !== 'undefined' && apkEmbed) ? 'inventory-apk-embed' : '' %>" data-inventory-js="pending" data-apk-embed="<%= (typeof apkEmbed !== 'undefined' && apkEmbed) ? '1' : '0' %>" data-ui-marker="<%= (typeof debugInventory !== 'undefined' && debugInventory) ? (typeof publicApiBuild !== 'undefined' ? publicApiBuild : 'inventory-debug') : (typeof trackerUiDeployMarker !== 'undefined' ? trackerUiDeployMarker : 'BLOCKER10ZTA_INVENTORY_DESKTOP_SIDEBAR_2026_06_11') %>">
@@ -3601,6 +3631,7 @@
     <nav class="inventory-main-nav inventory-main-nav--mobile" data-mobile-tracker-tabs aria-label="Main sections">
       <button type="button" class="inventory-main-nav__tab" data-inventory-section="dashboard">Daily Report</button>
       <button type="button" class="inventory-main-nav__tab is-active" data-inventory-section="accounts">Live Tracker</button>
+      <button type="button" class="inventory-main-nav__tab" data-inventory-section="autotrade">Auto Trade</button>
       <a class="inventory-main-nav__tab" href="/license">My License</a>
     </nav>
     </div>
@@ -3940,6 +3971,50 @@
     <div id="trackerList"></div>
     </div>
 
+    </section>
+
+    <section id="inventoryAutoTradePanel" class="inventory-panel inventory-panel--autotrade" hidden aria-label="Auto Trade">
+      <div class="autotrade-card">
+        <div class="autotrade-head">
+          <h2>Auto Trade &mdash; Test</h2>
+          <p>One fish (tier 3 or lower) from the sender to the receiver, at Fish It&rsquo;s own trade pace. Pick two tracked accounts, start the test, then run the sender script on the sender and the receiver script on the receiver.</p>
+        </div>
+        <div class="autotrade-form">
+          <label class="autotrade-field" for="autotradeSender"><span>Sender (gives the fish)</span>
+            <select id="autotradeSender" aria-label="Sender account"></select>
+          </label>
+          <label class="autotrade-field" for="autotradeReceiver"><span>Receiver (gets the fish)</span>
+            <select id="autotradeReceiver" aria-label="Receiver account"></select>
+          </label>
+          <div class="autotrade-actions">
+            <button type="button" class="btn btn-add" id="autotradeStartBtn">Start test</button>
+            <button type="button" class="btn btn-multiple" id="autotradeStopBtn" disabled>Stop</button>
+          </div>
+        </div>
+        <p class="autotrade-status" id="autotradeStatus" role="status" aria-live="polite">Pick two tracked accounts to begin.</p>
+        <div class="autotrade-scripts" id="autotradeScripts" hidden>
+          <div class="autotrade-script-box">
+            <div class="autotrade-script-box__head">
+              <strong>Sender script</strong>
+              <span id="autotradeSenderName"></span>
+              <button type="button" class="btn-copy" id="autotradeCopySend">Copy</button>
+            </div>
+            <textarea id="autotradeScriptSend" class="code-block code-block--script" readonly rows="3" spellcheck="false" aria-label="Sender script"></textarea>
+          </div>
+          <div class="autotrade-script-box">
+            <div class="autotrade-script-box__head">
+              <strong>Receiver script</strong>
+              <span id="autotradeReceiverName"></span>
+              <button type="button" class="btn-copy" id="autotradeCopyRecv">Copy</button>
+            </div>
+            <textarea id="autotradeScriptRecv" class="code-block code-block--script" readonly rows="3" spellcheck="false" aria-label="Receiver script"></textarea>
+          </div>
+        </div>
+        <div class="autotrade-log-wrap">
+          <div class="autotrade-log-head">Report log</div>
+          <ol class="autotrade-log" id="autotradeLog"></ol>
+        </div>
+      </div>
     </section>
 
     <div class="loadstring-box<%= (typeof apkEmbed !== 'undefined' && apkEmbed) ? ' is-compact' : ' loadstring-box--desktop-hidden' %>">
@@ -9501,6 +9576,7 @@ ${DEBUG_INVENTORY ? '<div data-global-db-proof></div>' : ''}
 
   const dashboardPanelEl = document.getElementById('inventoryDashboardPanel');
   const accountsPanelEl = document.getElementById('inventoryAccountsPanel');
+  const autoTradePanelEl = document.getElementById('inventoryAutoTradePanel');
   const dashboardToolbarEl = document.querySelector('.dashboard-toolbar');
   const dashboardPeriodBtns = document.querySelectorAll('[data-dashboard-period]');
   const dashboardCustomToggleEl = document.getElementById('dashboardCustomToggle');
@@ -9546,15 +9622,19 @@ ${DEBUG_INVENTORY ? '<div data-global-db-proof></div>' : ''}
   }
 
   function setInventorySection(section) {
-    activeInventorySection = section === 'dashboard' ? 'dashboard' : 'accounts';
+    activeInventorySection = (section === 'dashboard' || section === 'autotrade') ? section : 'accounts';
     syncMobileTrackerNavVisibility();
     mainSectionNavTabs.forEach((tab) => {
       tab.classList.toggle('is-active', tab.getAttribute('data-inventory-section') === activeInventorySection);
     });
     if (dashboardPanelEl) dashboardPanelEl.hidden = activeInventorySection !== 'dashboard';
     if (accountsPanelEl) accountsPanelEl.hidden = activeInventorySection !== 'accounts';
+    if (autoTradePanelEl) autoTradePanelEl.hidden = activeInventorySection !== 'autotrade';
     if (activeInventorySection === 'dashboard') {
       loadDashboardRange(false);
+    }
+    if (activeInventorySection === 'autotrade') {
+      loadAutoTradeOverview();
     }
     ensureBackgroundPolling();
   }
@@ -10020,6 +10100,10 @@ ${DEBUG_INVENTORY ? '<div data-global-db-proof></div>' : ''}
       setInventorySection('dashboard');
       return;
     }
+    if (section === 'autotrade') {
+      setInventorySection('autotrade');
+      return;
+    }
     setInventorySection('accounts');
   }
 
@@ -10077,6 +10161,7 @@ ${DEBUG_INVENTORY ? '<div data-global-db-proof></div>' : ''}
     safeBind('card detail panel', bindFtDetail);
     safeBind('tabs', bindInventoryTabs);
     safeBind('accounts overview', bindAccountsOverview);
+    safeBind('auto trade', bindAutoTrade);
     safeBind('restore sessions', () => {
       restoreTrackedAccountsFromServer()
         .then(() => {
@@ -10254,6 +10339,172 @@ ${DEBUG_INVENTORY ? '<div data-global-db-proof></div>' : ''}
     } catch (err) {
       console.error('[tracker-top-summary] image audit failed:', err && err.message ? err.message : err);
     }
+  }
+
+  // ── Auto Trade (Test) ──────────────────────────────────────────────
+  let autoTradeJob = null;
+  let autoTradePollTimer = null;
+  let autoTradeAccountsLoaded = false;
+
+  function autoTradeHeaders(hasBody) {
+    const h = { Accept: 'application/json', 'X-CSRF-Token': CSRF_TOKEN };
+    if (hasBody) h['Content-Type'] = 'application/json';
+    return h;
+  }
+  async function autoTradeRequest(pathname, opts) {
+    const options = opts || {};
+    try {
+      const res = await fetch('/api/inventory/trade-test/' + pathname, Object.assign({}, options, {
+        credentials: 'same-origin',
+        headers: autoTradeHeaders(options.body != null),
+      }));
+      let data = null;
+      try { data = await res.json(); } catch (_) {}
+      return { ok: res.ok, status: res.status, data };
+    } catch (err) {
+      return { ok: false, status: 0, data: { ok: false, message: 'Network error. Try again.' } };
+    }
+  }
+  function autoTradeSetStatus(text, tone) {
+    const el = document.getElementById('autotradeStatus');
+    if (!el) return;
+    el.textContent = text || '';
+    el.dataset.tone = tone || '';
+  }
+  function autoTradeFillSelect(el, accounts) {
+    if (!el) return 0;
+    const keep = el.value;
+    el.textContent = '';
+    const usable = (Array.isArray(accounts) ? accounts : []).filter((a) => a && a.robloxUserId);
+    usable.forEach((a) => {
+      const opt = document.createElement('option');
+      opt.value = a.robloxUsername;
+      opt.textContent = a.robloxUsername + ' (' + a.robloxUserId + ')';
+      el.appendChild(opt);
+    });
+    if (keep && usable.some((a) => a.robloxUsername === keep)) el.value = keep;
+    return usable.length;
+  }
+  async function autoTradeLoadAccounts() {
+    const res = await inventoryAccountsRequest('', { method: 'GET' });
+    const accounts = res.ok && res.data && Array.isArray(res.data.accounts) ? res.data.accounts : [];
+    const senderSel = document.getElementById('autotradeSender');
+    const receiverSel = document.getElementById('autotradeReceiver');
+    const n = autoTradeFillSelect(senderSel, accounts);
+    autoTradeFillSelect(receiverSel, accounts);
+    if (receiverSel && senderSel && receiverSel.value === senderSel.value) {
+      const other = accounts.find((a) => a && a.robloxUserId && a.robloxUsername !== senderSel.value);
+      if (other) receiverSel.value = other.robloxUsername;
+    }
+    if (!n) autoTradeSetStatus('Add tracked accounts with a Roblox user id first (let them sync once).', 'warn');
+    return accounts;
+  }
+  function autoTradeRenderJob(job) {
+    autoTradeJob = job || null;
+    const startBtn = document.getElementById('autotradeStartBtn');
+    const stopBtn = document.getElementById('autotradeStopBtn');
+    const scriptsBox = document.getElementById('autotradeScripts');
+    const logEl = document.getElementById('autotradeLog');
+    const status = job ? job.status : 'idle';
+    const active = !!job && (status === 'waiting' || status === 'running');
+    if (startBtn) startBtn.disabled = active;
+    if (stopBtn) stopBtn.disabled = !active;
+    if (job && job.scripts && scriptsBox) {
+      scriptsBox.hidden = false;
+      const sendEl = document.getElementById('autotradeScriptSend');
+      const recvEl = document.getElementById('autotradeScriptRecv');
+      if (sendEl) sendEl.value = job.scripts.send || '';
+      if (recvEl) recvEl.value = job.scripts.recv || '';
+      const sn = document.getElementById('autotradeSenderName');
+      const rn = document.getElementById('autotradeReceiverName');
+      if (sn) sn.textContent = job.sender ? job.sender.username : '';
+      if (rn) rn.textContent = job.receiver ? job.receiver.username : '';
+    }
+    if (logEl) {
+      logEl.textContent = '';
+      const steps = job && Array.isArray(job.steps) ? job.steps : [];
+      steps.forEach((st) => {
+        const li = document.createElement('li');
+        li.className = 'autotrade-log__item' + (st.ok ? ' is-ok' : ' is-fail');
+        const who = st.who === 'sender' ? 'Sender' : st.who === 'receiver' ? 'Receiver' : 'Test';
+        li.textContent = who + ' · ' + st.s + ' · ' + (st.ok ? 'ok' : 'failed') + ' · ' + (st.m || '');
+        logEl.appendChild(li);
+      });
+    }
+    if (!job) return;
+    const labels = {
+      waiting: 'Waiting for both scripts to start…',
+      running: 'Running…',
+      done: 'Done — the trade completed.',
+      failed: 'Stopped early — see the log below.',
+      stopped: 'Stopped from the website.',
+    };
+    const tone = status === 'done' ? 'ok' : (status === 'failed' || status === 'stopped') ? 'fail' : '';
+    autoTradeSetStatus(labels[status] || status, tone);
+  }
+  async function autoTradePoll() {
+    if (!autoTradeJob || !autoTradeJob.id) return;
+    const res = await autoTradeRequest('job?id=' + encodeURIComponent(autoTradeJob.id), { method: 'GET' });
+    if (!res.ok || !res.data || !res.data.job) return;
+    autoTradeRenderJob(res.data.job);
+    const st = autoTradeJob && autoTradeJob.status;
+    if (st === 'waiting' || st === 'running') {
+      clearTimeout(autoTradePollTimer);
+      autoTradePollTimer = setTimeout(autoTradePoll, 1500);
+    }
+  }
+  async function autoTradeStart() {
+    const senderSel = document.getElementById('autotradeSender');
+    const receiverSel = document.getElementById('autotradeReceiver');
+    const sender = senderSel ? senderSel.value : '';
+    const receiver = receiverSel ? receiverSel.value : '';
+    if (!sender || !receiver) { autoTradeSetStatus('Pick a sender and a receiver first.', 'warn'); return; }
+    if (sender === receiver) { autoTradeSetStatus('Pick two different accounts.', 'warn'); return; }
+    autoTradeSetStatus('Starting…', '');
+    const res = await autoTradeRequest('start', { method: 'POST', body: JSON.stringify({ sender, receiver }) });
+    if (!res.ok || !res.data || !res.data.job) {
+      autoTradeSetStatus((res.data && res.data.message) || 'Could not start the test.', 'fail');
+      return;
+    }
+    autoTradeRenderJob(res.data.job);
+    clearTimeout(autoTradePollTimer);
+    autoTradePollTimer = setTimeout(autoTradePoll, 1500);
+  }
+  async function autoTradeStop() {
+    if (!autoTradeJob || !autoTradeJob.id) return;
+    const res = await autoTradeRequest('stop', { method: 'POST', body: JSON.stringify({ id: autoTradeJob.id }) });
+    if (res.ok && res.data && res.data.job) autoTradeRenderJob(res.data.job);
+  }
+  function autoTradeCopy(which) {
+    const el = document.getElementById(which === 'send' ? 'autotradeScriptSend' : 'autotradeScriptRecv');
+    if (!el) return;
+    const text = el.value || '';
+    const done = () => autoTradeSetStatus('Script copied for ' + (which === 'send' ? 'the sender' : 'the receiver') + '.', 'ok');
+    const fallback = () => { el.select(); try { document.execCommand('copy'); done(); } catch (_) {} };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(fallback);
+    } else {
+      fallback();
+    }
+  }
+  function loadAutoTradeOverview() {
+    if (!autoTradeAccountsLoaded) {
+      autoTradeAccountsLoaded = true;
+      autoTradeLoadAccounts();
+    }
+    if (autoTradeJob && autoTradeJob.id) autoTradePoll();
+  }
+  function bindAutoTrade() {
+    if (!document.getElementById('inventoryAutoTradePanel')) return;
+    const startBtn = document.getElementById('autotradeStartBtn');
+    const stopBtn = document.getElementById('autotradeStopBtn');
+    if (startBtn) startBtn.addEventListener('click', autoTradeStart);
+    if (stopBtn) stopBtn.addEventListener('click', autoTradeStop);
+    const cs = document.getElementById('autotradeCopySend');
+    const cr = document.getElementById('autotradeCopyRecv');
+    if (cs) cs.addEventListener('click', () => autoTradeCopy('send'));
+    if (cr) cr.addEventListener('click', () => autoTradeCopy('recv'));
+    autoTradeLoadAccounts();
   }
 
   if (document.readyState === 'loading') {

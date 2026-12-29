@@ -7577,6 +7577,90 @@ module.exports.BLOCKER10Z12_BUILD = BLOCKER10Z13_BUILD;
 module.exports.BLOCKER10Z11_BUILD = BLOCKER10Z13_BUILD;
 module.exports.BLOCKER10Z10_BUILD = BLOCKER10Z13_BUILD;
 module.exports.BLOCKER10Z9_BUILD = BLOCKER10Z13_BUILD;
+// ── Auto Trade (Test) ────────────────────────────────────────────────────────
+// The inventory page starts a trade test between two tracked accounts and gets
+// back one ready-to-run Lua script per account. The scripts POST each step back
+// here (job id + secret k is their credential), and the page polls the job.
+const inventoryTradeTestStore = require('./inventoryTradeTestStore');
+
+router.post('/api/inventory/trade-test/start', inventoryWriteLimiter, inventoryAccountsJson, requireInventoryApiAuth, requireInventoryApiCsrf, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const wantSender = String(body.sender || '').trim().toLowerCase();
+    const wantReceiver = String(body.receiver || '').trim().toLowerCase();
+    if (!wantSender || !wantReceiver) {
+      return res.status(400).json({ ok: false, error: 'missing_account', message: 'Pick a sender and a receiver account.' });
+    }
+    if (wantSender === wantReceiver) {
+      return res.status(400).json({ ok: false, error: 'same_account', message: 'Pick two different accounts.' });
+    }
+    const accounts = await inventoryTrackedAccounts.listTrackedAccounts(req.inventoryOwnerDiscordId);
+    const byName = new Map();
+    (Array.isArray(accounts) ? accounts : []).forEach((a) => {
+      const key = String(a && a.robloxUsername ? a.robloxUsername : '').trim().toLowerCase();
+      if (key) byName.set(key, a);
+    });
+    const sender = byName.get(wantSender);
+    const receiver = byName.get(wantReceiver);
+    if (!sender || !receiver) {
+      return res.status(400).json({ ok: false, error: 'unknown_account', message: 'Both accounts must be in your tracked accounts.' });
+    }
+    const senderId = Number(sender.robloxUserId);
+    const receiverId = Number(receiver.robloxUserId);
+    if (!Number.isFinite(senderId) || !Number.isFinite(receiverId) || senderId <= 0 || receiverId <= 0) {
+      return res.status(400).json({ ok: false, error: 'missing_roblox_id', message: 'Both accounts need a Roblox user id — let them sync once first.' });
+    }
+    if (senderId === receiverId) {
+      return res.status(400).json({ ok: false, error: 'same_account', message: 'Pick two different accounts.' });
+    }
+    const origin = `${req.protocol}://${req.get('host')}`;
+    const job = inventoryTradeTestStore.createJob({
+      ownerDiscordId: req.inventoryOwnerDiscordId,
+      sender: { username: sender.robloxUsername, userId: senderId },
+      receiver: { username: receiver.robloxUsername, userId: receiverId },
+      origin,
+    });
+    return res.status(200).json({ ok: true, job: inventoryTradeTestStore.publicJob(job, { withScripts: true }) });
+  } catch (err) {
+    console.error('[inventory-trade-test] start failed:', err && err.message ? err.message : err);
+    return res.status(500).json({
+      ok: false,
+      error: 'trade_test_failed',
+      message: (err && err.message ? String(err.message).slice(0, 240) : '') || 'Could not start the trade test.',
+    });
+  }
+});
+
+router.get('/api/inventory/trade-test/job', requireInventoryApiAuth, (req, res) => {
+  const id = String((req.query && req.query.id) || '').trim();
+  const job = inventoryTradeTestStore.getJob(id);
+  if (!job || job.ownerDiscordId !== String(req.inventoryOwnerDiscordId || '')) {
+    return res.status(404).json({ ok: false, error: 'not_found', message: 'Trade test not found.' });
+  }
+  return res.status(200).json({ ok: true, job: inventoryTradeTestStore.publicJob(job, { withScripts: true }) });
+});
+
+router.get('/api/inventory/trade-test/jobs', requireInventoryApiAuth, (req, res) => {
+  return res.status(200).json({ ok: true, jobs: inventoryTradeTestStore.listJobs(req.inventoryOwnerDiscordId) });
+});
+
+router.post('/api/inventory/trade-test/stop', inventoryAccountsJson, requireInventoryApiAuth, requireInventoryApiCsrf, (req, res) => {
+  const id = String((req.body && req.body.id) || '').trim();
+  const job = inventoryTradeTestStore.stopJob(id, req.inventoryOwnerDiscordId);
+  if (!job) return res.status(404).json({ ok: false, error: 'not_found', message: 'Trade test not found.' });
+  return res.status(200).json({ ok: true, job: inventoryTradeTestStore.publicJob(job) });
+});
+
+// Called by the Lua script on the clone (executor), so no session/csrf: job id + k is the auth.
+router.post('/api/inventory/trade-test/report', express.json({ limit: '16kb' }), (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const reply = inventoryTradeTestStore.addReport(body);
+  res.set('Cache-Control', 'no-store');
+  if (!reply) return res.status(404).json({ ok: false, error: 'unknown_job' });
+  return res.status(200).json(reply);
+});
+
+module.exports.inventoryTradeTestStore = inventoryTradeTestStore;
 module.exports.BLOCKER10Z8_BUILD = BLOCKER10Z13_BUILD;
 module.exports.isMutationEmbeddedInCanonicalName = isMutationEmbeddedInCanonicalName;
 module.exports.buildNameParserProof = buildNameParserProof;

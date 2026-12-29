@@ -30,6 +30,7 @@
     <nav class="inventory-main-nav inventory-main-nav--mobile" data-mobile-tracker-tabs aria-label="Main sections">
       <button type="button" class="inventory-main-nav__tab" data-inventory-section="dashboard">Daily Report</button>
       <button type="button" class="inventory-main-nav__tab is-active" data-inventory-section="accounts">Live Tracker</button>
+      <button type="button" class="inventory-main-nav__tab" data-inventory-section="autotrade">Auto Trade</button>
       <a class="inventory-main-nav__tab" href="/license">My License</a>
     </nav>
     </div>
@@ -369,6 +370,50 @@
     <div id="trackerList"></div>
     </div>
 
+    </section>
+
+    <section id="inventoryAutoTradePanel" class="inventory-panel inventory-panel--autotrade" hidden aria-label="Auto Trade">
+      <div class="autotrade-card">
+        <div class="autotrade-head">
+          <h2>Auto Trade &mdash; Test</h2>
+          <p>One fish (tier 3 or lower) from the sender to the receiver, at Fish It&rsquo;s own trade pace. Pick two tracked accounts, start the test, then run the sender script on the sender and the receiver script on the receiver.</p>
+        </div>
+        <div class="autotrade-form">
+          <label class="autotrade-field" for="autotradeSender"><span>Sender (gives the fish)</span>
+            <select id="autotradeSender" aria-label="Sender account"></select>
+          </label>
+          <label class="autotrade-field" for="autotradeReceiver"><span>Receiver (gets the fish)</span>
+            <select id="autotradeReceiver" aria-label="Receiver account"></select>
+          </label>
+          <div class="autotrade-actions">
+            <button type="button" class="btn btn-add" id="autotradeStartBtn">Start test</button>
+            <button type="button" class="btn btn-multiple" id="autotradeStopBtn" disabled>Stop</button>
+          </div>
+        </div>
+        <p class="autotrade-status" id="autotradeStatus" role="status" aria-live="polite">Pick two tracked accounts to begin.</p>
+        <div class="autotrade-scripts" id="autotradeScripts" hidden>
+          <div class="autotrade-script-box">
+            <div class="autotrade-script-box__head">
+              <strong>Sender script</strong>
+              <span id="autotradeSenderName"></span>
+              <button type="button" class="btn-copy" id="autotradeCopySend">Copy</button>
+            </div>
+            <textarea id="autotradeScriptSend" class="code-block code-block--script" readonly rows="3" spellcheck="false" aria-label="Sender script"></textarea>
+          </div>
+          <div class="autotrade-script-box">
+            <div class="autotrade-script-box__head">
+              <strong>Receiver script</strong>
+              <span id="autotradeReceiverName"></span>
+              <button type="button" class="btn-copy" id="autotradeCopyRecv">Copy</button>
+            </div>
+            <textarea id="autotradeScriptRecv" class="code-block code-block--script" readonly rows="3" spellcheck="false" aria-label="Receiver script"></textarea>
+          </div>
+        </div>
+        <div class="autotrade-log-wrap">
+          <div class="autotrade-log-head">Report log</div>
+          <ol class="autotrade-log" id="autotradeLog"></ol>
+        </div>
+      </div>
     </section>
 
     <div class="loadstring-box<%= (typeof apkEmbed !== 'undefined' && apkEmbed) ? ' is-compact' : ' loadstring-box--desktop-hidden' %>">
