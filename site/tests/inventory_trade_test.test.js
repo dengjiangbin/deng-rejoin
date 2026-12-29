@@ -168,7 +168,8 @@ describe('Auto Trade (Test) — inventory section', () => {
     const distPlain = fs.readFileSync(path.join(__dirname, '..', '..', 'dist', 'auto_trade_test.lua'), 'utf8');
     assert.equal(siteLua, distPacked);
     assert.match(siteLua, /local h = "[0-9a-f]+"/);
-    assert.match(distPlain, /TradeData\.Remotes/);
+    assert.match(distPlain, /Net:RemoteFunction\("Trading\//);
+    assert.doesNotMatch(distPlain.split('\n').slice(10).join('\n'), /getconnections|firesignal|getgenv|TradeData\.Remotes/);
     assert.equal(/[^\x00-\x7f]/.test(distPlain.slice(0, 1)), false); // no BOM
   });
 });

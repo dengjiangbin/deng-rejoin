@@ -1,10 +1,8 @@
 -- DENG trade test (owner only). One trade of ONE low-tier fish between two of the owner's own spare accounts, done with the
 -- same calls Fish It's own trade buttons make, at the game's own pace (read from its trade code, place version 6349).
--- Nothing is hooked: it connects to the same trade events the game's own window uses.
--- BAC-safe: the remotes come from TradeData.Remotes (the real RemoteFunction / RemoteEvent instances the game itself
--- uses), NOT from Net:RemoteFunction / Net:RemoteEvent. That Net wrapper is trapped by BAC: called from an executor
--- script it silently fires a hidden "RE/<hash>" trap remote and the server kicks ~10-20 s later (CODE BAC-XXXX).
--- State also lives in getgenv(), not _G (BAC's client script can read _G).
+-- Nothing is hooked and nothing is hidden from the game: the trade calls go through the game's own Net package, the same
+-- way its trade window makes them, and the offer is accepted with the plain AcceptTradeOffer call. No executor-only
+-- function is used for the trade (no getconnections, no firesignal, no getgenv); only the request function for reports.
 -- The website sends this text only to the two accounts of a test the owner started; the first line (local J = ...) is
 -- written by the website. Every step is reported, so a refusal by the game is seen exactly where it happened.
 -- One exit for everything: any failure, stop or script error goes through finish(), which closes a trade left open.
@@ -14,7 +12,7 @@ local REQ = (syn and syn.request) or http_request or request or (http and http.r
 local PEER = tonumber(J.peer)
 local MAX_TIER = 3 -- never trade anything above this tier, even when it is the lowest the account has
 
-local GV = (type(getgenv) == "function" and getgenv()) or _G
+local GV = _G
 GV.DENG_TR = GV.DENG_TR or {}
 if GV.DENG_TR[J.id] then return end
 GV.DENG_TR[J.id] = true
@@ -84,28 +82,16 @@ local Replion, ItemUtility, TradeData, RF, RE = nil, nil, nil, {}, {}
 
 local function quit(step, msg) error({ step = step, msg = msg }, 0) end
 
--- ---- remotes directly from TradeData: the game's own controllers use these exact instances, no Net wrapper call ----
-local function findTradeRemote(name, class)
-  -- the net package keeps every remote as its own child, named "RF/Trading/<name>" / "RE/Trading/<name>"
-  local full = (class == "RemoteFunction" and "RF/" or "RE/") .. "Trading/" .. name
-  for _, o in ipairs(RS:GetDescendants()) do
-    if o.Name == full and o:IsA(class) then return o end
-  end
-  return nil
-end
-
-local function loadTradeRemotes()
-  local t = TradeData and TradeData.Remotes
+-- ---- the trade remotes, asked from the game's own Net package by their names ----
+local function loadTradeRemotes(Net)
   for _, n in ipairs({ "SendTradeOffer", "AcceptTradeOffer", "AddItem", "SetReady", "ConfirmTrade", "CancelTrade" }) do
-    local r = t and t[n]
-    if not (typeof(r) == "Instance" and r:IsA("RemoteFunction")) then r = findTradeRemote(n, "RemoteFunction") end
-    if not r then return false, n end
+    local ok, r = pcall(function() return Net:RemoteFunction("Trading/" .. n) end)
+    if not (ok and typeof(r) == "Instance" and r:IsA("RemoteFunction")) then return false, n end
     RF[n] = r
   end
   for _, n in ipairs({ "TradeStarted", "TradeEnded", "TradeCompleted", "TradeOfferReceived" }) do
-    local r = t and t[n]
-    if not (typeof(r) == "Instance" and r:IsA("RemoteEvent")) then r = findTradeRemote(n, "RemoteEvent") end
-    if not r then return false, n end
+    local ok, r = pcall(function() return Net:RemoteEvent("Trading/" .. n) end)
+    if not (ok and typeof(r) == "Instance" and r:IsA("RemoteEvent")) then return false, n end
     RE[n] = r
   end
   return true
@@ -196,11 +182,8 @@ local function facts()
   return table.concat(t, ", ")
 end
 
--- The game shows its own "Trade request from ... do you want to accept?" box. Answering that box with its Yes button lets
--- the game accept by itself and close the box (first test, Dec 29: accepting by the call alone left the box open).
--- BAC-safe press: the Yes button's own connected handler is called directly through getconnections (the same handler
--- firesignal would call, without using an executor signal function). firesignal is only a fallback for executors that
--- have no getconnections, and the plain AcceptTradeOffer call is the last fallback.
+-- The game shows its own "Trade request from ... do you want to accept?" box. The offer is accepted with the plain call,
+-- which leaves that box on the screen, so once the trade is open the box of OUR peer is put away (hidden, nothing pressed).
 local function onScreen(o)
   while o and not o:IsA("LayerCollector") do
     if o:IsA("GuiObject") and not o.Visible then return false end
@@ -218,21 +201,20 @@ local function hasName(text, name) -- the whole name, so "Bob" does not match a 
   end
   return false
 end
--- finds our peer's request box and the Yes button inside it (never someone else's box)
-local function findYesButton(p)
+-- finds our peer's request box: the frame that holds the question and its Yes button (never someone else's box)
+local function findRequestBox(p)
   local pg = lp:FindFirstChildOfClass("PlayerGui")
-  if not pg then return nil, "no screen" end
-  local box = nil
+  if not pg then return nil end
+  local label = nil
   for _, o in ipairs(pg:GetDescendants()) do
     if o:IsA("TextLabel") and o.Text:find("Trade request from", 1, true) and onScreen(o) then
       local text = o.Text:gsub("<[^>]->", "")
-      if hasName(text, p.Name) or hasName(text, p.DisplayName) then box = o break end -- never someone else's request
+      if hasName(text, p.Name) or hasName(text, p.DisplayName) then label = o break end
     end
   end
-  if not box then return nil, "request box of the other account not found" end
-  local root, yes = box.Parent, nil
+  local root = label and label.Parent
   for _ = 1, 6 do
-    if yes or not root or root == pg then break end
+    if not root or root == pg or not root:IsA("GuiObject") then return nil end
     for _, o in ipairs(root:GetDescendants()) do
       if o:IsA("GuiButton") and onScreen(o) then
         local t = o:IsA("TextButton") and o.Text or ""
@@ -240,38 +222,19 @@ local function findYesButton(p)
           local l = o:FindFirstChildWhichIsA("TextLabel", true)
           t = l and l.Text or ""
         end
-        if t:match("^%s*Yes%s*$") then yes = o break end
+        if t:match("^%s*Yes%s*$") then return root end
       end
     end
     root = root.Parent
   end
-  if not yes then return nil, "Yes button not found" end
-  return yes
+  return nil
 end
 
--- Press one signal of the Yes button. Preferred: call every handler connected to it straight from getconnections (the
--- same thing firesignal does, no executor signal function involved). Returns handlers started + report text; 0 when none.
-local function pressSignal(sig, method)
-  if type(getconnections) == "function" then
-    local okL, list = pcall(getconnections, sig)
-    if okL and type(list) == "table" then
-      local n = 0
-      for _, c in ipairs(list) do
-        local okF, fn = pcall(function() return c.Function end)
-        if okF and type(fn) == "function" then
-          n = n + 1
-          task.spawn(function() pcall(fn) end)
-        end
-      end
-      if n > 0 then return n, "pressed Yes, handler called (" .. method .. " x" .. n .. ")" end
-      if #list == 0 then return 0, "" end -- no handler on this signal at all
-      -- handlers exist but their shape is unknown: fall through to firesignal
-    end
-  end
-  if type(firesignal) == "function" and pcall(firesignal, sig) then
-    return 1, "pressed Yes with firesignal (" .. method .. ")"
-  end
-  return 0, ""
+-- shortcut: the leftover box is only hidden on this screen; the game's own code is not told (not tested in the game yet)
+local function putAwayRequestBox(p)
+  local okB, box = pcall(findRequestBox, p)
+  if okB and box and pcall(function() box.Visible = false end) then return true end
+  return false
 end
 
 local function sendSide()
@@ -322,33 +285,14 @@ local function receiveSide()
   local p = waitFor(function() return offerFrom end, 460)
   if not p then quit("offer", "no offer arrived") end
 
-  -- the box needs a moment to appear; wait for it, then press Yes without firesignal (see pressSignal)
-  local pressed, how, why, yes = false, "", "the request box did not appear in 8 s", nil
-  local t0 = now()
-  while not started and now() - t0 < 8 do
-    pause(0.5)
-    if started then pressed, how = true, "already accepted" break end
-    local err
-    yes, err = findYesButton(p)
-    if yes then break end
-    why = err or why
-  end
-  if yes and not started then
-    for _, method in ipairs({ "Activated", "MouseButton1Click" }) do
-      local n, via = pressSignal(yes[method], method)
-      if n > 0 then
-        pressed, how = true, via
-        if waitFor(function() return started end, 4) then break end
-      end
-    end
-  end
-  say("accept", pressed or started ~= nil, (pressed or started ~= nil) and how or why)
-  if not started then
-    local r, text, lost = call("AcceptTradeOffer", p) -- the way that worked in the first test; the game's box then stays open
-    say("accept", r or started, text)
-    if not r and not lost and not started then quit("end", "accept refused") end
-    if not waitFor(function() return started end, 30) then quit("opened", "the trade did not open") end
-  end
+  -- accept first, at once: the trade then opens on both sides together, and the box is put away right after
+  pause(1)
+  local r, text, lost = "already accepted", "already accepted", false
+  if not started then r, text, lost = call("AcceptTradeOffer", p) end
+  say("accept", r or started, text)
+  if not r and not lost and not started then quit("end", "accept refused") end
+  if not waitFor(function() return started end, 30) then quit("opened", "the trade did not open") end
+  if putAwayRequestBox(p) then say("box", true, "request box closed") end
   say("opened", true, "trade is open")
   pause(15) -- the sender adds its item in this time
 end
@@ -376,7 +320,7 @@ local function main()
   end
   Replion = mod("Packages", "Replion")
   ItemUtility, TradeData = mod("Shared", "ItemUtility"), mod("Shared", "Trading", "TradeData")
-  local okR, missing = loadTradeRemotes()
+  local okR, missing = loadTradeRemotes(mod("Packages", "Net"))
   if not okR then quit("error", "trade remote not found: " .. tostring(missing)) end
 
   local function on(name, f) conns[#conns + 1] = RE[name].OnClientEvent:Connect(f) end
