@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.29-6"
-AGENT_LABEL="v1.8.8"
+AGENT_VERSION="2026.12.30-1"
+AGENT_LABEL="v1.8.9"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -110,7 +110,14 @@ target_json(){ case "$1" in
     *) printf '{}';;
   esac; }
 clone_delay(){ local d; d=$(cfg_get DELAY); if [[ "$d" =~ ^[0-9]{1,4}$ ]]; then d=$((10#$d)); ((d>3600)) && d=3600; printf '%s' "$d"; else printf '25'; fi; }
-root(){ su -c "$1"; }
+# Dec 30: on an overloaded cloud phone one root command never came back; the main round stood still with it, so the
+# phone showed offline for 20 min until the watchdog. In the main round (ROOT_MAX set by loop) a root command now gets
+# 5 minutes, then it is dropped and named in the log. Commands sent by the member (the worker) keep no limit.
+ROOT_MAX=0
+root(){ [[ "${ROOT_MAX:-0}" =~ ^[1-9][0-9]*$ ]] || { su -c "$1"; return; }
+  local r; timeout -k 5 "$ROOT_MAX" su -c "$1"; r=$?
+  if [ "$r" = 124 ] || [ "$r" = 137 ]; then say "A system command did not answer for $((ROOT_MAX / 60)) min and was dropped: ${1:0:90}" >> "$BASE/agent.log" 2>/dev/null; fi
+  return "$r"; }
 need_root(){ root id 2>/dev/null | grep -q 'uid=0' || { say 'Root not active — allow Termux in Magisk/SU.'; return 1; }; }
 
 declare -a APPS=()
@@ -279,7 +286,11 @@ agent_watchdog(){ local me=$$ self="$0"
   ( trap '' HUP; while kill -0 "$me" 2>/dev/null; do sleep 60; local a n; a=$(cat "$BASE/.loop_at" 2>/dev/null); n=$(date +%s)
       [[ "$a" =~ ^[0-9]+$ ]] || continue
       if [ $((n - a)) -gt 1200 ]; then
-        say "Agent froze ($(( (n - a) / 60 )) min without a round); starting it again"
+        # what the round was waiting on (its own copies and the worker left out), so the cause is in the report
+        local w; w=$(ps -eo pid=,ppid=,etime=,args= 2>/dev/null | awk -v m="$me" -v b="$BASHPID" -v k="${WORKER:-0}" '{ pid[NR]=$1; pp[NR]=$2; et[NR]=$3; $1=$2=$3=""; cmd[NR]=substr($0,4) }
+          END { d[m]=1; for (i=0;i<8;i++) for (n=1;n<=NR;n++) if (d[pp[n]] && pid[n]!=b && pid[n]!=k) d[pid[n]]=1
+                for (n=1;n<=NR;n++) if (d[pid[n]] && pid[n]!=m && cmd[n] !~ /deng-agent\.sh/ && cmd[n] !~ /^(ps|awk) /) printf "%s (%s); ", substr(cmd[n],1,110), et[n] }')
+        say "Agent froze ($(( (n - a) / 60 )) min without a round); waiting on: ${w:-nothing it started}; starting it again"
         local c; for c in $(pgrep -P "$me" 2>/dev/null); do [ "$c" = "$BASHPID" ] || kill -9 "$c" 2>/dev/null; done; kill -9 "$me" 2>/dev/null; sleep 2; rm -f "$PIDFILE" "$BASE/cmd.fifo"
         date +%s > "$BASE/.loop_at"; nohup bash "$self" < /dev/null >> "$BASE/agent.log" 2>&1 & exit 0
       fi; done ) & WDOG=$!
@@ -3642,6 +3653,7 @@ cmd_recover(){ local f id act='' n=''; rm -f "$BASE/.wbusy"
 # a command is waiting or running: an update waits for it (75 min at most)
 cmd_open(){ [ -n "$(find "$CMDQ" -type f -mmin -75 2>/dev/null | head -1)" ]; }
 worker(){
+  ROOT_MAX=0   # a member's command may hold a root command for long (an install, a copy): no limit here, also when the round restarts the worker
   local c id act pl res rc
   while IFS= read -r c; do
     [ -n "$c" ] || continue
@@ -3845,6 +3857,7 @@ loop(){
   load_apps; hb_install
   for p in "${APPS[@]}"; do nolua "$p" || door_grant "$p"; done   # every clone gets All Files Access at agent startup, before any launch
   agent_watchdog
+  ROOT_MAX=300   # from here on this is the main round (the worker was started above and keeps no limit)
   local TOOL_MT; TOOL_MT=$(stat -c %Y "$TOOL" 2>/dev/null)
   while true; do
     date +%s > "$BASE/.loop_at"
