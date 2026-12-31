@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.31-5"
-AGENT_LABEL="v1.9.4"
+AGENT_VERSION="2026.12.31-6"
+AGENT_LABEL="v1.9.5"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -417,7 +417,9 @@ probe_status(){
   # preparing, listing what to ask, the one system question, the per-clone work (and inside it: packing each clone's
   # entry), the phone's own numbers, the rest. Marks from the shell's clock only, so measuring costs nothing.
   local PT0=${EPOCHREALTIME/[.,]/} PT1='' PT2='' PT3='' PT4='' PT5='' PT6='' PTA='' PTJ=0
-  load_apps; exec_map
+  # v1.9.5: the main round has just listed the clones and knows their executors (it sets PS_PREP=1), so that is not done
+  # again here: measured on 35 phones it was 2.2 s of every report. Any other caller still gets both.
+  [ "${PS_PREP:-0}" = 1 ] || { load_apps; exec_map; }
   ram_protect_all   # keep the clones safe from the low-memory killer; self-throttles, so calling it each heartbeat is fine
   PT1=${EPOCHREALTIME/[.,]/}
   local total=${#APPS[@]} run=0 list='' item='' now pkg r mt w x y st age raw ui oom kb of ot ps idl
@@ -549,7 +551,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
   PT4=${EPOCHREALTIME/[.,]/}
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   [ -n "${BOOT_AT:-}" ] || BOOT_AT=$(boot_at)   # read once: it cannot change while this agent runs
-  local psys; psys=$(probe_sys); PT5=${EPOCHREALTIME/[.,]/}
+  local psys; psys=$(sys_cached); PT5=${EPOCHREALTIME/[.,]/}
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
     --argjson list "[${list%,}]" --argjson sys "$psys" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" --argjson rjs "$(rjs_json)" --arg keyage "$(key_age)" --arg boot "${BOOT_AT:-}" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips,rjs:$rjs} + (if $keyage != "" then {keyage:($keyage|tonumber)} else {} end) + (if ($boot|test("^[0-9]+$")) then {boot:($boot|tonumber),bootv:2} else {} end)'
   PT6=${EPOCHREALTIME/[.,]/}
@@ -583,6 +585,14 @@ boot_at(){ local nb='' st=''
   printf '%s' "$(( nb + st / 100 ))"; }
 # CPU % (1-second sample of /proc/stat), RAM and /data storage in MB. Any value that
 # can't be read is sent as null so the site shows "—" instead of a wrong number.
+# The phone's own numbers (processor, memory, storage) are slow data: they took 1.7 s of every report, 1 s of it the
+# pause that samples the processor. Since v1.9.5 the main round has them measured in the background about every half
+# minute (sys_refresh) and the report reads the last answer (sys_cached). With no answer under 3 minutes old, e.g. on the
+# very first report, they are measured on the spot as before.
+sys_refresh(){ ( local t="$BASE/.sys.${BASHPID:-$$}" o; o=$(probe_sys 2>/dev/null); case "$o" in '{"cpu"'*) printf '%s' "$o" > "$t" 2>/dev/null && mv -f "$t" "$BASE/.sys" 2>/dev/null;; esac ) >/dev/null 2>&1 & }
+sys_cached(){ local f="$BASE/.sys" o=''
+  if [ -s "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -lt 180 ]; then o=$(cat "$f" 2>/dev/null); fi
+  case "$o" in '{"cpu"'*'}') printf '%s' "$o";; *) probe_sys;; esac; }
 probe_sys(){
   local a b cpu=null cores ram_t=null ram_a=null dk=null
   a=$(root 'head -1 /proc/stat' 2>/dev/null); sleep 1; b=$(root 'head -1 /proc/stat' 2>/dev/null)
@@ -3947,7 +3957,7 @@ loop(){
     local tmt; tmt=$(stat -c %Y "$TOOL" 2>/dev/null)
     if [ -n "$tmt" ] && [ "$tmt" != "$TOOL_MT" ]; then TOOL_MT=$tmt; hb_install; fi
     [ "${APPS[*]}" = "${APPSIG-}" ] || { [ -n "${APPSIG+x}" ] && LAST_REV=-1; APPSIG="${APPS[*]}"; }   # clones added/removed: re-sync scripts + link to them now
-    if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; scan_users; fi
+    if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; scan_users; PREP_FORCE=1; fi
     if [ -f "$BASE/.update" ]; then read -r UPW_A UPW_T < "$BASE/.update" 2>/dev/null; rm -f "$BASE/.update"; UPD_UNTIL=$(( $(date +%s) + 300 )); UPD_NEXT=0; fi
     if [ "${UPD_UNTIL:-0}" -gt "$(date +%s)" ] && [ "$(date +%s)" -ge "${UPD_NEXT:-0}" ]; then update_round; fi
     if [ $((tick % 6)) = 3 ]; then mon_heal; fi
@@ -3959,6 +3969,12 @@ loop(){
       scan_scripts
     fi
     tick=$((tick+1))
+    # Slow data is prepared here, not inside every report (v1.9.5): which executor each clone has is looked up when the
+    # clone list changed, after a rescan (a key, package or user save) and on every 6th round (right after the scans
+    # above); the phone's own numbers are measured in the background on every 6th round. The report uses both as they are.
+    if [ "${PREP_SIG-}" != "${APPS[*]}" ] || [ "${PREP_FORCE:-1}" = 1 ] || [ $((tick % 6)) = 1 ]; then exec_map; PREP_SIG="${APPS[*]}"; PREP_FORCE=0; fi
+    if [ $((tick % 6)) = 1 ]; then sys_refresh; fi
+    PS_PREP=1
     LT_A=${EPOCHREALTIME/[.,]/}
     st=$(probe_status); [ -n "$st" ] || st=$(jq -nc --arg ver "$AGENT_VERSION" --arg verl "$AGENT_LABEL" --arg tool "$(tool_ver)" --arg tooll "$(tool_label)" '{clones:0,running:0,dead:0,list:[],ver:$ver,verl:$verl,tool:$tool,tooll:$tooll}')   # the report failed: say at least which version this is, so it can be updated
     LT_B=${EPOCHREALTIME/[.,]/}
