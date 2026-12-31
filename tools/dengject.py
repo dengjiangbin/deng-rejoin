@@ -467,25 +467,62 @@ HOST_CLASS = "AppAssetsContentProvider"           # Roblox's own early content p
 HOOK_CLASS = "com.moons.core.InitProvider"        # our helper (in the appended dex); static run(Context) installs the cookie
 import re as _re, os as _os, subprocess as _sub
 
-def _assets_dex_name(in_apk):
+def _assets_dex_names(in_apk):
+    """Every dex that mentions the host class, in order. A dex can name it without defining it (Jan 1 2027: a fresh
+    clone failed with "unexpected method shape"), so the caller tries each until one really holds the class."""
+    out = []
     with zipfile.ZipFile(in_apk) as z:
         for n in z.namelist():
             if n == "classes.dex" or (n.startswith("classes") and n.endswith(".dex") and n[7:-4].isdigit()):
                 if HOST_CLASS.encode() in z.read(n):
-                    return n
-    return None
+                    out.append(n)
+    return out
+
+def _assets_dex_name(in_apk):
+    names = _assets_dex_names(in_apk)
+    return names[0] if names else None
+
+HOOK_WHY = [""]   # why the last _hook_smali gave up, for the agent log
 
 def _hook_smali(text):
-    # inject the call right after the method's `.registers N` line (N>=2 so v0 is a free local). Keep the body as-is.
+    """Put our call at the very start of the class's onCreate()Z. v0 is free there in every shape handled:
+      .registers N (N>=2)           the usual one: untouched but for the call
+      .registers 1                  only "this": one register is added (p0 keeps its name, so the body still fits)
+      .locals N                     the other way of writing it; .locals 0 becomes .locals 1
+      public final / other flags    any non-abstract, non-native, non-static onCreate()Z
+      no onCreate of its own        one is added that runs our call and then the parent's onCreate
+    Anything else: None, with the reason in HOOK_WHY[0]."""
+    HOOK_WHY[0] = ""
     cls = _re.search(r'^\.class[^\n]*\s(L[^\s;]+;)\s*$', text, _re.M)
-    cm = _re.search(r'(\.method public onCreate\(\)Z\n\s*\.registers (\d+)\n)', text)
-    if not cls or not cm or int(cm.group(2)) < 2:
-        return None
+    if not cls:
+        HOOK_WHY[0] = "no .class line"; return None
     call = ("\n    invoke-virtual {p0}, %s->getContext()Landroid/content/Context;\n\n"
             "    move-result-object v0\n\n"
             "    invoke-static {v0}, L%s;->run(Landroid/content/Context;)V\n\n"
             % (cls.group(1), HOOK_CLASS.replace('.', '/')))
-    return text[:cm.end()] + call + text[cm.end():]
+    m = _re.search(r'^\.method ([a-z\- ]*?)onCreate\(\)Z[ \t]*\n', text, _re.M)
+    if not m:
+        sup = _re.search(r'^\.super\s+(L[^\s;]+;)\s*$', text, _re.M)
+        if not sup or sup.group(1) == "Landroid/content/ContentProvider;":
+            HOOK_WHY[0] = "no onCreate()Z of its own; super=%s" % (sup.group(1) if sup else "?"); return None
+        add = ("\n.method public onCreate()Z\n    .registers 2\n" + call +
+               "    invoke-super {p0}, %s->onCreate()Z\n\n    move-result v0\n\n    return v0\n.end method\n" % sup.group(1))
+        return text.rstrip("\n") + "\n" + add
+    flags = m.group(1).split()
+    if "abstract" in flags or "native" in flags or "static" in flags:
+        HOOK_WHY[0] = "onCreate is " + " ".join(flags); return None
+    end = text.find("\n.end method", m.end())
+    if end < 0:
+        HOOK_WHY[0] = "onCreate has no end"; return None
+    body = text[m.end():end]
+    d = _re.match(r'((?:[ \t]*\n)*)([ \t]*)\.(registers|locals) (\d+)[ \t]*\n', body)
+    if not d:
+        HOOK_WHY[0] = "onCreate starts with: " + " / ".join(x.strip() for x in body.split("\n")[:6] if x.strip())[:200]; return None
+    kind, n = d.group(3), int(d.group(4))
+    need = 2 if kind == "registers" else 1
+    line = d.group(0) if n >= need else "%s%s.%s %d\n" % (d.group(1), d.group(2), kind, need)
+    at = m.end() + d.end()
+    return text[:m.end()] + line + call + text[at:]
 
 def _patch_assets_dex(dex_bytes, tools_dir, work):
     """Disassemble the dex, hook onCreate, reassemble. Returns new dex bytes, or None if the shape is unexpected."""
@@ -493,6 +530,8 @@ def _patch_assets_dex(dex_bytes, tools_dir, work):
     din = _os.path.join(work, "host.dex"); open(din, "wb").write(dex_bytes)
     smdir = _os.path.join(work, "sm"); outdex = _os.path.join(work, "host_patched.dex")
     env = dict(_os.environ); env.pop("CLASSPATH", None)
+    import shutil as _sh
+    _sh.rmtree(smdir, ignore_errors=True)
     _sub.check_call(["java", "-jar", bak, "d", din, "-o", smdir], env=env,
                     stdout=open(_os.path.join(work, "bak.log"), "w"), stderr=_sub.STDOUT)
     tgt = None
@@ -500,7 +539,7 @@ def _patch_assets_dex(dex_bytes, tools_dir, work):
         if (HOST_CLASS + ".smali") in files:
             tgt = _os.path.join(root, HOST_CLASS + ".smali"); break
     if not tgt:
-        return None
+        HOOK_WHY[0] = "this dex only mentions the class"; return None
     hooked = _hook_smali(open(tgt).read())
     if hooked is None:
         return None
@@ -519,17 +558,22 @@ def build(in_apk, out_apk, dex_path, pkg, tools_dir=None, floating="fix"):
                 if floating == "keep":               # no clean original for this clone: repair what is installed
                     return refloat(in_apk, out_apk, tools_dir or _os.path.dirname(_os.path.abspath(dex_path)))
                 print("ALREADY_INJECTED"); return 2
-    assets_dex = _assets_dex_name(in_apk)
-    if not assets_dex:
+    cands = _assets_dex_names(in_apk)
+    if not cands:
         print("FAIL: %s not found in any dex" % HOST_CLASS); return 1
     if not tools_dir:
         tools_dir = _os.path.dirname(_os.path.abspath(dex_path))
     import tempfile
     work = tempfile.mkdtemp(prefix="denghook_")
+    assets_dex, hooked_bytes, whys = None, None, []
     with zipfile.ZipFile(in_apk) as zf:
-        hooked_bytes = _patch_assets_dex(zf.read(assets_dex), tools_dir, work)
+        for cand in cands:                       # the first dex that really holds the class and takes the hook
+            hooked_bytes = _patch_assets_dex(zf.read(cand), tools_dir, work)
+            if hooked_bytes is not None:
+                assets_dex = cand; break
+            whys.append("%s: %s" % (cand, HOOK_WHY[0] or "?"))
     if hooked_bytes is None:
-        print("FAIL: could not hook %s.onCreate (unexpected method shape)" % HOST_CLASS); return 1
+        print("FAIL: could not hook %s.onCreate (unexpected method shape) [%s]" % (HOST_CLASS, "; ".join(whys)[:600])); return 1
     dex = open(dex_path, "rb").read()      # our helper dex (static run)
     entries = raw_entries(in_apk)
 
