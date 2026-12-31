@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2027.01.01-1"
-AGENT_LABEL="v1.9.7"
+AGENT_VERSION="2027.01.01-2"
+AGENT_LABEL="v1.9.8"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -63,7 +63,12 @@ fsu(){ nolua "$1" && printf -- '--user current '; return 0; }
 # The private link and delay live in code616's own config, so the Termux menu, the
 # code616 monitor and this agent always use the same values.
 C616_CFG="$HOME/.code616/config"
-cfg_get(){ [ -f "$C616_CFG" ] && sed -n "s/^$1=//p" "$C616_CFG" | tail -1; }
+# v1.9.8: read with the shell itself. It was sed + tail (two programs) for every setting looked up, and one status report
+# looks up about twenty; starting a program is the slow thing on a phone (measured: about 40 ms each). Same answer as
+# before: the last line "KEY=value" of the settings file, nothing when the key or the file is missing.
+cfg_get(){ [ -f "$C616_CFG" ] || return 1; local l v='' f=0
+  while IFS= read -r l || [ -n "$l" ]; do case "$l" in "$1="*) v=${l#"$1="}; f=1;; esac; done < "$C616_CFG" 2>/dev/null
+  [ $f = 1 ] && printf '%s\n' "$v"; return 0; }
 cfg_set(){ # KEY VALUE ...   (rewrites only these keys, keeps everything else)
   mkdir -p "${C616_CFG%/*}"; chmod 700 "${C616_CFG%/*}" 2>/dev/null
   local tmp="$C616_CFG.agent.$$" k v
@@ -372,7 +377,7 @@ signed_now(){ # true only if this clone is NATIVELY logged in — the app decide
   # clone has CredentialValue and no Username, so it correctly reads as empty (a valid Quick Sign-in target). ~90s cache.
   # Never use WebViewCookieHandlerNativeStorage.xml as proof: cookie_restore writes it itself before launch (v1.7.0 did, and
   # called every failed sign-in a success).
-  local p="$1" nowt; nowt=$(date +%s)
+  local p="$1" nowt=''; printf -v nowt '%(%s)T' -1 2>/dev/null; [[ "$nowt" =~ ^[0-9]+$ ]] || nowt=$(date +%s)   # the shell's own clock (v1.9.8)
   [ -n "${SIGNED_T[$p]:-}" ] && [ $((nowt - SIGNED_T[$p])) -lt "${2:-90}" ] && { SIGNED_R=${SIGNED_V[$p]:-false}; return; }
   local f="/data/data/$p/files/appData/LocalStorage/appStorage.json" r=false un
   un=$(root "cat '$f' 2>/dev/null" 2>/dev/null | jq -r '.Username // empty' 2>/dev/null)
@@ -447,7 +452,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
   if [ -n "$f" ] && [ -f "$f" ]; then echo "$P $r $o ${k:--} ${s:--} $(stat -c %Y "$f") $(head -c 240 "$f" | tr -d "\n")"; else echo "$P $r $o ${k:--} ${s:--} - -"; fi; }
 '
   local sdir; local -A NOHB=()
-  for pkg in "${APPS[@]}"; do u=$(user_of "$pkg"); sdir=''
+  for pkg in "${APPS[@]}"; do u=${RBX[$pkg]:-}; [ -n "$u" ] || u=$(user_of "$pkg"); sdir=''
     # shared folders: one file per Roblox user. Arceus X: every folder it has (one shared, or one per clone)
     case "${EXE[$pkg]:-}" in arceus) sdir=${ARX_LIST:-$ARX_DIR};; sdelta) sdir=$SD_DIR;; esac
     if [ -n "$sdir" ] && [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]]; then one+="P=$pkg F= A='$sdir' N=code616_hb_$u.txt; one
@@ -3728,7 +3733,7 @@ diag_report(){ local L="${C616_CFG%/*}" p f seen_w=""
 # Start and Stop must never fight: a Stop cuts off a Start that is still opening clones, an older Start/Stop that is
 # still waiting is skipped when a newer one came in (pressing Start 5 times = one Start), and the monitor is not
 # brought back while a Start or Stop is busy (it would rejoin clones that are still opening: back and forth).
-start_busy(){ local p; p=$(cat "$BASE/.start.pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null || return 1
+start_busy(){ local p=''; [ -f "$BASE/.start.pid" ] && read -r p < "$BASE/.start.pid" 2>/dev/null; [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null || return 1
   tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qE 'deng-agent|code616'; }   # after a phone reboot the number can belong to another program
 start_cut(){ start_busy || return 0; : > "$BASE/.start.cut"
   pkill -TERM -f -- 'code616.sh --start-quiet' 2>/dev/null; local p; p=$(cat "$BASE/.start.pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -TERM "$p" 2>/dev/null
