@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2027.01.01-3"
-AGENT_LABEL="v1.9.9"
+AGENT_VERSION="2027.01.01-4"
+AGENT_LABEL="v2.0.0"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -451,14 +451,17 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     t=$(sed "s/^.*) //" /proc/$i/stat 2>/dev/null | cut -d" " -f20); [ -n "$BT" ] && [ -n "$t" ] && s=$((BT + t / 100)); }   # real start: boot time + start ticks (the /proc folder time is not the start)
   if [ -n "$f" ] && [ -f "$f" ]; then echo "$P $r $o ${k:--} ${s:--} $(stat -c %Y "$f") $(head -c 240 "$f" | tr -d "\n")"; else echo "$P $r $o ${k:--} ${s:--} - -"; fi; }
 '
-  local sdir; local -A NOHB=()
+  local sdir arxc=0 sdc=0 pk2
+  for pk2 in "${APPS[@]}"; do case "${EXE[$pk2]:-}" in arceus) arxc=$((arxc+1));; sdelta) sdc=$((sdc+1));; esac; done
   for pkg in "${APPS[@]}"; do u=${RBX[$pkg]:-}; [ -n "$u" ] || u=$(user_of "$pkg"); sdir=''
     # shared folders: one file per Roblox user. Arceus X: every folder it has (one shared, or one per clone)
     case "${EXE[$pkg]:-}" in arceus) sdir=${ARX_LIST:-$ARX_DIR};; sdelta) sdir=$SD_DIR;; esac
     if [ -n "$sdir" ] && [[ "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]]; then one+="P=$pkg F= A='$sdir' N=code616_hb_$u.txt; one
 "
-    elif [ -n "$sdir" ] && [ "${EXE[$pkg]}" = arceus ] && [ "$ARX_N" -gt 1 ]; then NOHB[$pkg]=1; one+="P=$pkg F=/nonexistent A= N=; one
-"   # several Arceus folders and no user name yet: no way to tell which heartbeat is this clone's, so none is used
+    elif [ -n "$sdir" ] && { [ "$ARX_N" -gt 1 ] || { [ "${EXE[$pkg]}" = arceus ] && [ "$arxc" -gt 1 ]; } || { [ "${EXE[$pkg]}" = sdelta ] && [ "$sdc" -gt 1 ]; }; }; then one+="P=$pkg F=/nonexistent A= N=; one
+"   # a shared folder (Arceus X or shared Delta) with no user name yet and more than one clone on it: the generic
+    # code616_hb.txt is written by whichever clone's reader runs, so it can't be told from another clone's — none is used,
+    # and the clone is judged by its own state (one sitting on the login screen then reads as joining then signed-out)
     elif [ -n "$sdir" ]; then one+="P=$pkg F= A='$sdir' N=code616_hb.txt; one
 "   # username unknown: the shared file (exact when one clone uses that folder)
     else one+="P=$pkg F=/storage/emulated/0/Android/data/$pkg/$HB_REL A= N=; one
@@ -502,7 +505,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
         # A clone with NO executor DENG knows (no Delta / Arceus X folder) can never write a heartbeat, so a missing one
         # says nothing about the game: it is shown by its process, like with the heartbeat off (users saw "Disconnected"
         # on com.roblox.* clones that were playing fine with an executor DENG does not support).
-        if [ -z "${EXE[$pkg]:-}" ] || [ -n "${NOHB[$pkg]:-}" ]; then st=ingame
+        if [ -z "${EXE[$pkg]:-}" ]; then st=ingame
         else [[ "$ps" =~ ^[0-9]+$ ]] && [ $((now-ps)) -gt 300 ] && st=dc; fi
       fi
     fi
@@ -2010,13 +2013,16 @@ door_build(){
   fi
   [ -s "$W/in.apk" ] || { dlog "${pkg##*.}: apk pull failed"; echo fail; return 1; }
   step_prep "$pkg" build 20 60 12
-  python3 "$D/dengject.py" "$W/in.apk" "$W/out.apk" "$D/door.dex" "$pkg" "$D" "$fmode" >>"$BASE/agent.log" 2>&1 || drc=$?
+  python3 "$D/dengject.py" "$W/in.apk" "$W/out.apk" "$D/door.dex" "$pkg" "$D" "$fmode" >"$W/dj.out" 2>&1 || drc=$?
+  cat "$W/dj.out" >>"$BASE/agent.log" 2>/dev/null
   # what was pulled already carried DENG's build: it is not a clean original, never keep it as one
-  if [ "$pulled" = 1 ] && tail -n 4 "$BASE/agent.log" 2>/dev/null | grep -qE '^(REFLOATED|NOTHING_TO_REFLOAT|ALREADY_INJECTED)'; then rm -f "$D/orig/$pkg.apk"; fi
+  if [ "$pulled" = 1 ] && grep -qE '^(REFLOATED|NOTHING_TO_REFLOAT|ALREADY_INJECTED)' "$W/dj.out" 2>/dev/null; then rm -f "$D/orig/$pkg.apk"; fi
   if [ "$drc" = 3 ]; then   # keep: this clone's floating is already as cloned, nothing to install
     mkdir -p "$D/inj"; root "pm path '$pkg'" 2>/dev/null | sed -n 's/^package://p' | head -1 > "$D/inj/$pkg"; printf '%s' "$(inj_rev)" > "$D/inj/$pkg.rev"
     rm -f "$W/in.apk" "$W/out.apk"; step_prep "$pkg" ''; DOORJ_T[$pkg]=0; door_grant "$pkg"; dlog "${pkg##*.}: its floating is as cloned already, nothing to repair"; echo injected; return 0; fi
-  [ "$drc" = 0 ] || { dlog "${pkg##*.}: dengject failed"; echo fail; return 1; }
+  # v2.0.0: carry the injector's own reason into the log (why a particular clone's build failed — e.g. a newer Roblox
+  # build whose AppAssetsContentProvider.onCreate has a shape the hook does not know yet), so the report shows it
+  [ "$drc" = 0 ] || { local djr; djr=$(grep -m1 '^FAIL' "$W/dj.out" 2>/dev/null); djr=${djr#FAIL: }; dlog "${pkg##*.}: dengject failed${djr:+ — ${djr:0:180}}"; echo fail; return 1; }
   [ -s "$W/out.apk" ] || { dlog "${pkg##*.}: injected apk missing"; echo fail; return 1; }
   if [ ! -f "$D/deng.jks" ]; then
     keytool -genkeypair -keystore "$D/deng.jks" -storepass dengrejoin -keypass dengrejoin -alias deng -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=DENG' >>"$BASE/agent.log" 2>&1
