@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.31-7"
-AGENT_LABEL="v1.9.6"
+AGENT_VERSION="2027.01.01-1"
+AGENT_LABEL="v1.9.7"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -363,19 +363,23 @@ set_num(){ # payload key CFGKEY min max
 # true while the code616 rejoin monitor runs (Auto-Rejoin on); the website counts uptime only while it does
 mon_on(){ local p; p=$(cat "$HOME/.code616/monitor.lock/pid" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && echo true || echo false; }
 SQL_TRIED=""; declare -A SIGNED_V=() SIGNED_T=() DOORJ_V=() DOORJ_T=()
-clone_signed(){ # true only if this clone is NATIVELY logged in — the app decides that from appStorage (a real
+# v1.9.7: signed_now sets SIGNED_R and does the work; clone_signed prints it. The status report calls signed_now itself:
+# inside $( ) the remembered answer was thrown away each time, so every report asked every clone again (one root call
+# and one jq per clone per round, most of the per-clone time measured on 34 phones). $2 = how old an answer may be.
+clone_signed(){ signed_now "$1"; echo "$SIGNED_R"; }
+signed_now(){ # true only if this clone is NATIVELY logged in — the app decides that from appStorage (a real
   # Username), NOT the WebView cookie jar, which can keep a stale .ROBLOSECURITY after logout. A logged-out
   # clone has CredentialValue and no Username, so it correctly reads as empty (a valid Quick Sign-in target). ~90s cache.
   # Never use WebViewCookieHandlerNativeStorage.xml as proof: cookie_restore writes it itself before launch (v1.7.0 did, and
   # called every failed sign-in a success).
   local p="$1" nowt; nowt=$(date +%s)
-  [ -n "${SIGNED_T[$p]:-}" ] && [ $((nowt - SIGNED_T[$p])) -lt 90 ] && { echo "${SIGNED_V[$p]:-false}"; return; }
+  [ -n "${SIGNED_T[$p]:-}" ] && [ $((nowt - SIGNED_T[$p])) -lt "${2:-90}" ] && { SIGNED_R=${SIGNED_V[$p]:-false}; return; }
   local f="/data/data/$p/files/appData/LocalStorage/appStorage.json" r=false un
   un=$(root "cat '$f' 2>/dev/null" 2>/dev/null | jq -r '.Username // empty' 2>/dev/null)
   [ -n "$un" ] && r=true
   # the account this clone has, so a sign-in after a reinstall puts the same one back
   if [[ "$un" =~ ^[A-Za-z0-9_]{3,20}$ ]] && [ "$(cat "$BASE/.acct/$p" 2>/dev/null)" != "$un" ]; then mkdir -p "$BASE/.acct"; printf '%s' "$un" > "$BASE/.acct/$p"; fi
-  SIGNED_V[$p]=$r; SIGNED_T[$p]=$nowt; echo "$r"
+  SIGNED_V[$p]=$r; SIGNED_T[$p]=$nowt; SIGNED_R=$r
 }
 # Optimize Device + RAM Protection. Two modes via cfg RAMX (1 = extreme, default; 0 = normal):
 #   normal  — animations off, kill cached background apps; clones pinned at oom_score_adj -800 (strongly protected, but the
@@ -426,7 +430,8 @@ probe_status(){
   ram_protect_all   # keep the clones safe from the low-memory killer; self-throttles, so calling it each heartbeat is fine
   PT1=${EPOCHREALTIME/[.,]/}
   local total=${#APPS[@]} run=0 list='' item='' now pkg r mt w x y st age raw ui oom kb of ot ps idl
-  local rec v b_run b_off b_hold b_own; local -a recs=()
+  local rec v b_run b_off b_hold b_own sgn dor hbon; local -a recs=()
+  hbon=$(cfg_num HB 1)   # v1.9.7: read once, not once per clone
   # when the phone last started: a clone whose last sign of life is older than that was never opened since,
   # even if Android started its process in the background after the reboot
   now=$(date +%s); ui=$(( now - $(cut -d. -f1 /proc/uptime 2>/dev/null || echo "$now") ))
@@ -476,7 +481,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     if [ "$r" != 1 ]; then st=standby
     # no guessing: with the heartbeat on, an open clone (Delta or Arceus X) is "joining" until its own heartbeat says
     # it is in the game; only with the heartbeat turned off (no game signal at all) does an open clone count as "ingame"
-    else run=$((run+1)); [ "$(cfg_num HB 1)" = 1 ] && st=joining || st=ingame
+    else run=$((run+1)); [ "$hbon" = 1 ] && st=joining || st=ingame
       if [[ "$mt" =~ ^[0-9]+$ ]]; then age=$((now-mt))
         if [ "$w" = dc ]; then st=dc
         elif [ "${x:-}" = start ]; then [ $age -lt 600 ] && st=joining
@@ -514,7 +519,7 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     if [ "$r" = 1 ] && { [ "$st" = joining ] || [ "$st" = dc ] || { [ "$st" = ingame ] && ! [[ "$mt" =~ ^[0-9]+$ ]]; }; }; then
       # the last case: "In game" came only from the no-heartbeat default, so confirm a real native login before trusting it
       of="${C616_CFG%/*}/opened/$pkg"; ot=$(stat -c %Y "$of" 2>/dev/null || echo 0)
-      [ "$ot" -gt 0 ] && [ $((now-ot)) -gt 150 ] && [ "$(clone_signed "$pkg")" != true ] && st=signout
+      [ "$ot" -gt 0 ] && [ $((now-ot)) -gt 150 ] && { signed_now "$pkg" 20; [ "$SIGNED_R" != true ]; } && st=signout
     fi
     # Opening: the Roblox app itself is still launching — its process started moments ago. This is a distinct phase from
     # Joining, which is loading INTO the map once the app is already up. The first ~30s of a fresh process, while it's
@@ -553,7 +558,9 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     b_run=0; [ "$r" = 1 ] && b_run=1; b_off=0; [ -f "$OFFD/$pkg" ] && b_off=1
     b_hold=0; [ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && b_hold=1
     b_own=0; [ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && b_own=1
-    rec=''; for v in "$pkg" "${pkg##*.}" "${RBX[$pkg]:-}" "$b_run" "$st" "$exr" "$exn" "$b_off" "$b_hold" "$(clone_signed "$pkg")" "$(door_field "$pkg")" "${PLACE[$pkg]:-}" "$sj" "$sn" "$sm" "$ss" "$b_own" "$STEP_X"; do
+    signed_now "$pkg" 20; sgn=$SIGNED_R
+    if [ -f "$BASE/door/orig/$pkg.apk" ] || [ -f "$BASE/door/ready/$pkg" ]; then dor=$(door_field "$pkg"); else dor=none; fi   # door_field's own first answer, without starting a process for it
+    rec=''; for v in "$pkg" "${pkg##*.}" "${RBX[$pkg]:-}" "$b_run" "$st" "$exr" "$exn" "$b_off" "$b_hold" "$sgn" "$dor" "${PLACE[$pkg]:-}" "$sj" "$sn" "$sm" "$ss" "$b_own" "$STEP_X"; do
       v=${v//[$'\n\r\037']/ }; rec+="$v"$'\037'; done
     recs+=("${rec%$'\037'}")
   done <<< "$raw"
@@ -2526,7 +2533,9 @@ run_command(){ # action payload_json  -> echoes result, returns 0/1
     update_agent) # the website says which versions are current: keep trying until both are in (up to 5 minutes)
                   local wa wt; wa=$(jq -r '.agent // empty' <<<"$pl"); wt=$(jq -r '.tool // empty' <<<"$pl")
                   [[ "$wa" =~ ^[0-9.]+-[0-9]+$ ]] || wa=-; [[ "$wt" =~ ^[0-9.]+-[0-9]+$ ]] || wt=-
-                  printf '%s %s\n' "$wa" "$wt" > "$BASE/.update"; echo "update requested (running $AGENT_VERSION)";;
+                  # v1.9.7: a build still being tried is on the GitHub branch the website names ("stage"); "main" is only ever what is released
+                  local wr; wr=$(jq -r '.ref // empty' <<<"$pl"); [[ "$wr" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || wr=main
+                  printf '%s %s %s\n' "$wa" "$wt" "$wr" > "$BASE/.update"; echo "update requested (running $AGENT_VERSION)";;
     get_logs) # a full diagnostic report for the website (Control Panel > Log); sent from a file: too big for one argument
               n=$(jq -r '.req // 0' <<<"$pl"); out="$BASE/.diag.$$"
               diag_report 2>&1 | tr -d '\r' | diag_mask | head -c 340000 > "$out"
@@ -3825,20 +3834,23 @@ tool_label(){ sed -n 's/^CODE616_LABEL="\([A-Za-z0-9._-]*\)"$/\1/p' "$TOOL" 2>/d
 # Every new agent or tool file must carry a signature made with the DENG release key (kept off GitHub). Someone who
 # gets into the GitHub account can change the files but cannot sign them, so phones refuse the change.
 RELEASE_PUB="-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXVAvY5NPXCFrPDfJLkj8TXBQxhfacEqL2xCgdSblGoU=\n-----END PUBLIC KEY-----"
-sig_ok(){ local f="$1" n="$2" s="$BASE/.sig.tmp" p="$BASE/.release.pub" u
+sig_ok(){ local f="$1" n="$2" s="$BASE/.sig.tmp" p="$BASE/.release.pub" u ref="${UPW_R:-main}"
   command -v openssl >/dev/null 2>&1 && openssl pkeyutl -help 2>&1 | grep -q rawin || { say "Update check: openssl cannot verify signatures here; update skipped."; return 1; }
   printf '%b\n' "$RELEASE_PUB" > "$p"
-  for u in "https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/main/$n.sig?t=$(date +%s)" "https://dengrejoin.com/dl/$n.sig?t=$(date +%s)"; do
+  for u in "https://raw.githubusercontent.com/dengjiangbin/deng-rejoin/$ref/$n.sig?t=$(date +%s)" "https://dengrejoin.com/dl/$n.sig?t=$(date +%s)"; do
     curl -fsSL -m 30 "$u" -o "$s" 2>/dev/null || continue
     base64 -d "$s" > "$s.bin" 2>/dev/null || continue
     if openssl pkeyutl -verify -pubin -inkey "$p" -rawin -in "$f" -sigfile "$s.bin" >/dev/null 2>&1; then rm -f "$s" "$s.bin"; return 0; fi
   done
   rm -f "$s" "$s.bin"; say "Refused an update to $n: its signature does not match the DENG release key."; return 1; }
-fetch_newer(){ local r u nv
+fetch_newer(){ local r u nv ref="${UPW_R:-main}" g="$1" site
+  # v1.9.7: from the branch the website named; the website's own copy is always the released one, so it is only asked for main
+  [ "$ref" = main ] || g=${g/\/main\//\/$ref\/}; site="https://dengrejoin.com/dl/$2?t=$(date +%s)"; [ "$ref" = main ] || site=skip:
   for r in 1 2; do
-    for u in "$1?t=$(date +%s)" "api:$2" "https://dengrejoin.com/dl/$2?t=$(date +%s)"; do
+    for u in "$g?t=$(date +%s)" "api:$2" "$site"; do
+      [ "$u" = skip: ] && continue
       if [ "${u%%:*}" = api ]; then
-        curl -fsSL -m 60 -H 'Accept: application/vnd.github.raw' "https://api.github.com/repos/dengjiangbin/deng-rejoin/contents/$2?ref=main" -o "$3" 2>/dev/null || continue
+        curl -fsSL -m 60 -H 'Accept: application/vnd.github.raw' "https://api.github.com/repos/dengjiangbin/deng-rejoin/contents/$2?ref=$ref" -o "$3" 2>/dev/null || continue
       else curl -fsSL -m 60 "$u" -o "$3" 2>/dev/null || continue; fi
       nv=$(sed -n "$4" "$3" | head -1)
       [ -n "$nv" ] && { [ -z "$5" ] || { [ "$nv" != "$5" ] && [ "$(printf '%s\n%s\n' "$5" "$nv" | sort -V | tail -1)" = "$nv" ]; }; } && return 0
@@ -3879,13 +3891,15 @@ update_round(){ local nt=0 na=0
   [ $nt = 1 ] && { update_tool || true; [ -n "$(tool_ver)" ] && ! ver_lt "$(tool_ver)" "$UPW_T" && nt=0; }
   if [ $na = 1 ]; then
     # the restart forgets what is still to do: leave it for the new copy
-    [ $nt = 1 ] && printf '%s %s\n' "$UPW_A" "$UPW_T" > "$BASE/.update"
+    [ $nt = 1 ] && printf '%s %s %s\n' "$UPW_A" "$UPW_T" "${UPW_R:-main}" > "$BASE/.update"
     self_update || rm -f "$BASE/.update"
   fi
   [ $nt = 0 ] && [ $na = 0 ] && { UPD_UNTIL=0; say "Up to date (agent $AGENT_VERSION, tool $(tool_ver))."; }
   return 0; }
 
 
+# true when a marker folder changed after the file $1 was written (the shell's own test: no process is started)
+wake_now(){ local d; for d in "$STEPD" "$OFFD" "$RJD" "${C616_CFG%/*}/opened" "${C616_CFG%/*}/cc" "${C616_CFG%/*}/hold"; do [ "$d" -nt "$1" ] && return 0; done; return 1; }
 # ---------- main loop ----------
 # ---- Screen picture for the website (Screenshot button on the phone card) ----
 # Every SHOT_EVERY seconds (the website sets it: 5 min) and right away when the owner presses Refresh: the screen is
@@ -3979,7 +3993,7 @@ loop(){
     if [ -n "$tmt" ] && [ "$tmt" != "$TOOL_MT" ]; then TOOL_MT=$tmt; hb_install; fi
     [ "${APPS[*]}" = "${APPSIG-}" ] || { [ -n "${APPSIG+x}" ] && LAST_REV=-1; APPSIG="${APPS[*]}"; }   # clones added/removed: re-sync scripts + link to them now
     if [ -f "$BASE/.rescan" ]; then rm -f "$BASE/.rescan"; scan_key; scan_users; PREP_FORCE=1; fi
-    if [ -f "$BASE/.update" ]; then read -r UPW_A UPW_T < "$BASE/.update" 2>/dev/null; rm -f "$BASE/.update"; UPD_UNTIL=$(( $(date +%s) + 300 )); UPD_NEXT=0; fi
+    if [ -f "$BASE/.update" ]; then UPW_R=''; read -r UPW_A UPW_T UPW_R < "$BASE/.update" 2>/dev/null; rm -f "$BASE/.update"; [[ "${UPW_R:-}" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || UPW_R=main; UPD_UNTIL=$(( $(date +%s) + 300 )); UPD_NEXT=0; fi
     if [ "${UPD_UNTIL:-0}" -gt "$(date +%s)" ] && [ "$(date +%s)" -ge "${UPD_NEXT:-0}" ]; then update_round; fi
     if [ $((tick % 6)) = 3 ]; then mon_heal; fi
     worker_guard
@@ -4060,7 +4074,14 @@ loop(){
     fi
     LT_Z=${EPOCHREALTIME/[.,]/}; LT_JSON=null
     case "$LT_0$LT_A$LT_B$LT_C$LT_D$LT_E$LT_Z" in ''|*[!0-9]*) ;; *) [ -n "$LT_0" ] && [ -n "$LT_A" ] && [ -n "$LT_B" ] && [ -n "$LT_C" ] && [ -n "$LT_Z" ] && LT_JSON="[$(( (LT_Z-LT_0)/1000 )),$(( (LT_A-LT_0)/1000 )),$(( (LT_B-LT_A)/1000 )),$(( (LT_C-LT_B)/1000 )),$(( (LT_E-LT_D)/1000 )),$(invw_ms)$(pt_ms)]";; esac
-    _w=0; while [ $_w -lt $((POLL*4)) ] && [ ! -f "$BASE/.rescan" ]; do sleep 0.25; _w=$((_w+1)); done   # a key/package save wakes the loop: new status goes out ~instantly
+    # v1.9.7: everything DENG does to a clone (start, stop, rejoin, each step of opening it, signing it in) leaves a marker
+    # file. When one of those folders changes the wait ends (after 1 s at least), so the Dashboard shows the change with the
+    # next report instead of after the full wait. The sign-in answers are asked again then, too.
+    : > "$BASE/.wmark"; _w=0; _wk=0
+    while [ $_w -lt $((POLL*4)) ] && [ ! -f "$BASE/.rescan" ]; do sleep 0.25; _w=$((_w+1))
+      if [ $_w -ge 4 ] && wake_now "$BASE/.wmark"; then _wk=1; break; fi; done
+    if [ $_wk = 1 ]; then for _p in "${!SIGNED_T[@]}"; do SIGNED_T[$_p]=0; done; fi
+    #   # a key/package save wakes the loop: new status goes out ~instantly
   done
 }
 
