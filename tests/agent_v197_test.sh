@@ -27,6 +27,12 @@ sleep 1.1; : > "$RJD/com.a.one"; wake_now $T/mark; ok 'a rejoin marker appears: 
 : > $T/mark; sleep 1.1; wake_now $T/mark; ok 'after the next round starts: quiet again' $? 1
 rm -f "$RJD/com.a.one"; wake_now $T/mark; ok 'the marker is removed (clone is back): wake' $? 0
 sleep 1.1; : > $T/mark; sleep 1.1; : > "$STEPD/com.a.one"; wake_now $T/mark; ok 'a step of opening a clone: wake' $? 0
+# --- v1.9.9: the wait is short only while a clone is on its way
+POLL=5
+for st in opening joining rejoining prep cookie clearing; do wait_max '{"list":[{"pkg":"a","state":"ingame"},{"pkg":"b","state":"'$st'"}]}'; ok "a clone that is $st: next report after 1.5 s" "$W_MAX" 6; done
+for st in ingame standby idle queue dc captcha facelock banned signout fail; do wait_max '{"list":[{"pkg":"a","state":"'$st'"}]}'; ok "only $st: the full wait" "$W_MAX" 20; done
+wait_max ''; ok 'an empty report: the full wait' "$W_MAX" 20
+wait_max '{"list":[{"pkg":"joining.app","name":"opening","user":"prep","state":"ingame"}]}'; ok 'a clone or user merely named like a state does not count' "$W_MAX" 20
 # --- staged builds: the branch
 URLS=$T/urls; : > $URLS
 curl(){ local a o=''; for a in "$@"; do case "$a" in http*) echo "$a" | sed 's/?t=[0-9]*//' >> $URLS;; esac; done; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; shift; done; [ -n "$o" ] && printf 'AGENT_VERSION="2099.01.01-1"\n' > "$o"; return 0; }
