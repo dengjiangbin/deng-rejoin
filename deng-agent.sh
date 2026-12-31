@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.31-2"
-AGENT_LABEL="v1.9.1"
+AGENT_VERSION="2026.12.31-3"
+AGENT_LABEL="v1.9.2"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -3028,12 +3028,14 @@ inv_old_check(){ # pkg file tmpcopy
 inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
   exec_map
-  local cmd='' d p line mt f tmp="$BASE/.inv.${BASHPID:-$$}" pkg code
+  local cmd='' d p line mt f k tmp="$BASE/.inv.${BASHPID:-$$}" pkg code
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] && cmd+="stat -c '%Y|%n' '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_inv_*.json '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_cat_*.json '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_mon_*.json 2>/dev/null; "; done
   while IFS= read -r d; do [ -n "$d" ] || continue; cmd+="for w in '$d/Workspace' '$d/workspace'; do [ -d \"\$w\" ] && stat -c '%Y|%n' \"\$w\"/deng_inv_*.json \"\$w\"/deng_cat_*.json \"\$w\"/deng_mon_*.json 2>/dev/null; done; "; done < <(printf '%s\n' "$SD_DIR"; [ "$ARX_N" -gt 0 ] && arx_dirs || printf '%s\n' "$ARX_DIR")
   while IFS= read -r line; do
     mt=${line%%|*}; f=${line#*|}; [[ "$mt" =~ ^[0-9]+$ ]] || continue
-    [ "${INV_SEEN[$f]:-}" = "$mt" ] && continue
+    # Android's shared storage does not tell upper from lower case, so "Workspace" and "workspace" are one folder there and
+    # the same file is listed twice: it is remembered under one name (v1.9.2; before, such a file was uploaded twice)
+    k=${f,,}; [ "${INV_SEEN[$k]:-}" = "$mt" ] && continue
     root "head -c 600000 '$f'" > "$tmp" 2>/dev/null; jq -e '.game' "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; continue; }
     case "$f" in
       */deng_cat_*) jq -c '{data: .}' "$tmp" > "$tmp.b" 2>/dev/null && code=$(inv_post /api/device/inv-cat "$tmp.b");;
@@ -3047,7 +3049,7 @@ inv_upload(){
          else code=200; fi;;   # a player not on this phone: nothing to send
     esac
     rm -f "$tmp" "$tmp.b"
-    if [ "$code" = 200 ]; then INV_SEEN[$f]=$mt; else INV_FAIL=1; fi
+    if [ "$code" = 200 ]; then INV_SEEN[$k]=$mt; else INV_FAIL=1; fi
   done < <([ -n "$cmd" ] && root "$cmd" 2>/dev/null)
   return 0; }
 # ---------- inventory worker (v1.9.1) ----------

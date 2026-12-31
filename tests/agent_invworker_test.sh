@@ -92,4 +92,9 @@ ok 'worker leaves a note instead of rejoining a clone' "$OC|$(ls $BASE/.invold |
 inv_old_tick; ok 'the main round does the check with the same file' "$OC" "[com.a.one|$INV|stealanime]"
 ok 'and clears the note' "$(ls $BASE/.invold | wc -l)" 0
 touch -d '+30 seconds' $INV; OC=''; inv_upload; ok 'outside the worker the check runs at once, as before' "$OC" "[com.a.one|$INV|stealanime]"
+# 7) a shared folder that Android lists under two spellings: the file is sent once
+N=0; curl(){ N=$((N+1)); echo 200 > /dev/null; echo 200; }; declare -A INV_SEEN=(); EXE=(); SD_DIR=$T/sd; mkdir -p $T/sd/Workspace; ln -s Workspace $T/sd/workspace
+printf '{"v":1,"game":"fishit","user":"user1","inv":{"items":[]}}' > $T/sd/Workspace/deng_inv_user1.json; user_of(){ echo user1; }
+: > $T/n; curl(){ echo x >> $T/n; echo 200; }; inv_upload; ok 'one file listed under two spellings is uploaded once' "$(grep -c x $T/n)" 1
+inv_upload; ok 'and not again while unchanged' "$(grep -c x $T/n)" 1
 echo "$P passed, $F failed"; rm -rf $T; [ $F = 0 ]
