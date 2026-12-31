@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.31-1"
-AGENT_LABEL="v1.9.0"
+AGENT_VERSION="2026.12.31-2"
+AGENT_LABEL="v1.9.1"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -2570,13 +2570,26 @@ remove_reporter(){ local dir cmd='' p
 # Workspace. Each file is uploaded once per change (its time), mapped to its clone by folder (own Delta) or by the
 # Roblox username in its name (shared folders: Delta Shared, Arceus X...). Files of players not on this phone are skipped.
 declare -A INV_SEEN=()
+INV_FAIL=0
 inv_pkg_of(){ # path -> pkg
   local f="$1" p u
   case "$f" in "$EXT_ROOT"/*) p=${f#"$EXT_ROOT"/}; p=${p%%/*}; allowed "$p" && { printf '%s' "$p"; return 0; };; esac
   u=${f##*/}; u=${u#deng_inv_}; u=${u#deng_mon_}; u=${u%.json}
   for p in "${APPS[@]}"; do [ "$(user_of "$p")" = "$u" ] && { printf '%s' "$p"; return 0; }; done
   return 1; }
-inv_post(){ curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$2" "$SERVER$1" 2>/dev/null; }
+# The body goes packed (gzip: a bag is many times smaller, and since v1.9.1 it is sent far more often). If the packed
+# upload is not taken (anything but 200, apart from the answers that are about the phone's sign-in or pace), the same
+# body goes plain right away, and plain stays for 10 minutes (the mark is a file: this runs inside $( ), which forgets).
+inv_post(){ local code=''
+  if [ -f "$BASE/.inv_plain" ] && [ $(( $(date +%s) - $(stat -c %Y "$BASE/.inv_plain" 2>/dev/null || echo 0) )) -ge 600 ]; then rm -f "$BASE/.inv_plain"; fi
+  if [ ! -f "$BASE/.inv_plain" ] && gzip -c "$2" > "$2.z" 2>/dev/null && [ -s "$2.z" ]; then
+    code=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' -H 'Content-Encoding: gzip' --data-binary @"$2.z" "$SERVER$1" 2>/dev/null)
+    rm -f "$2.z"
+    case "$code" in 200|401|403|429) printf '%s' "$code"; return 0;; esac
+    : > "$BASE/.inv_plain"
+  fi
+  rm -f "$2.z"
+  curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$2" "$SERVER$1" 2>/dev/null; }
 # --- UI helpers for hands-free Quick Sign-in (read the on-screen one-time code) ---
 # dump the foreground window's view tree (the clone must be on top) and hand back the XML
 ui_dump(){ root "uiautomator dump /data/local/tmp/wd.xml >/dev/null 2>&1; cat /data/local/tmp/wd.xml 2>/dev/null; rm -f /data/local/tmp/wd.xml 2>/dev/null"; }
@@ -3015,7 +3028,7 @@ inv_old_check(){ # pkg file tmpcopy
 inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
   exec_map
-  local cmd='' d p line mt f tmp="$BASE/.inv.$$" pkg code
+  local cmd='' d p line mt f tmp="$BASE/.inv.${BASHPID:-$$}" pkg code
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] && cmd+="stat -c '%Y|%n' '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_inv_*.json '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_cat_*.json '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_mon_*.json 2>/dev/null; "; done
   while IFS= read -r d; do [ -n "$d" ] || continue; cmd+="for w in '$d/Workspace' '$d/workspace'; do [ -d \"\$w\" ] && stat -c '%Y|%n' \"\$w\"/deng_inv_*.json \"\$w\"/deng_cat_*.json \"\$w\"/deng_mon_*.json 2>/dev/null; done; "; done < <(printf '%s\n' "$SD_DIR"; [ "$ARX_N" -gt 0 ] && arx_dirs || printf '%s\n' "$ARX_DIR")
   while IFS= read -r line; do
@@ -3027,13 +3040,52 @@ inv_upload(){
       # Monitor (Dec 20): who is in this account's game server and where, written every 30 s by the reader
       */deng_mon_*) if pkg=$(inv_pkg_of "$f"); then jq -c --arg pkg "$pkg" '{pkg: $pkg, data: .}' "$tmp" > "$tmp.b" 2>/dev/null && code=$(inv_post /api/device/mon "$tmp.b"); else code=200; fi;;
       *) if pkg=$(inv_pkg_of "$f"); then jq -c --arg pkg "$pkg" '{pkg: $pkg, data: .}' "$tmp" > "$tmp.b" 2>/dev/null && code=$(inv_post /api/device/inv "$tmp.b")
-           inv_old_check "$pkg" "$f" "$tmp"
+           # the worker never rejoins a clone itself (its copy of the settings can be a moment old): it leaves a note and
+           # the main round does the check
+           if [ "${1:-}" = worker ]; then grep -q '"game":"stealanime"' "$tmp" 2>/dev/null && { mkdir -p "$BASE/.invold"; cp "$tmp" "$BASE/.invold/$pkg.json" 2>/dev/null && printf '%s' "$f" > "$BASE/.invold/$pkg.path"; }
+           else inv_old_check "$pkg" "$f" "$tmp"; fi
          else code=200; fi;;   # a player not on this phone: nothing to send
     esac
     rm -f "$tmp" "$tmp.b"
-    [ "$code" = 200 ] && INV_SEEN[$f]=$mt
+    if [ "$code" = 200 ]; then INV_SEEN[$f]=$mt; else INV_FAIL=1; fi
   done < <([ -n "$cmd" ] && root "$cmd" 2>/dev/null)
   return 0; }
+# ---------- inventory worker (v1.9.1) ----------
+# Measured on 36 phones (Dec 31): one round of the main loop takes 14 s of work, 5 s of it uploading inventory, so a
+# catch reached the website 14-18 s after the game wrote it. The upload now runs beside the round in its own loop: every
+# 2 s it looks for files a clone has written and sends them. The main round only keeps it alive.
+#   .invw_id    which worker is the current one (a worker that is not, e.g. left over from before an update, stops)
+#   .invw_at    when the worker last started a look (the guard restarts one that is stuck)
+#   .invw_ms    how long its last look took (sent with the report)
+#   .invw_hold  the main round says: send nothing now (no key on this phone, or it is signing in again)
+invw_ms(){ local m; m=$(cat "$BASE/.invw_ms" 2>/dev/null); [[ "$m" =~ ^[0-9]+$ ]] && printf '%s' "$m" || printf 0; }
+inv_worker(){ local me="$1" id="${BASHPID:-$$}" n=0 t0 t1
+  trap '' HUP; printf '%s' "$id" > "$BASE/.invw_id"
+  while kill -0 "$me" 2>/dev/null && [ "$(cat "$BASE/.invw_id" 2>/dev/null)" = "$id" ]; do
+    date +%s > "$BASE/.invw_at"
+    if [ $((n % 15)) = 0 ]; then load_conf; load_apps; fi      # settings, the site's address and the clone list, fresh every half minute
+    n=$((n+1))
+    if [ -n "$DEVICE_TOKEN" ] && [ ! -f "$BASE/.invw_hold" ]; then
+      INV_FAIL=0; t0=${EPOCHREALTIME/[.,]/}; inv_upload worker; t1=${EPOCHREALTIME/[.,]/}
+      case "$t0$t1" in ''|*[!0-9]*) ;; *) printf '%s' "$(( (t1 - t0) / 1000 ))" > "$BASE/.invw_ms";; esac
+    fi
+    if [ "${INV_FAIL:-0}" = 1 ]; then sleep 10; else sleep 2; fi   # the site did not take an upload: it is tried again, but not every 2 s
+  done; }
+INVW=''
+# keeps exactly one worker running; if one cannot be kept (3 starts in a row died at once) the round uploads as before
+inv_guard(){ local at now
+  if [ "${INVW_BAD:-0}" -ge 3 ]; then inv_upload; return 0; fi
+  now=$(date +%s); at=$(cat "$BASE/.invw_at" 2>/dev/null); [[ "$at" =~ ^[0-9]+$ ]] || at=$now
+  if [ -n "$INVW" ] && kill -0 "$INVW" 2>/dev/null; then
+    [ $((now - at)) -le 300 ] && { INVW_BAD=0; return 0; }
+    kill -9 "$INVW" 2>/dev/null; say 'Inventory worker was stuck: restarted.' >> "$BASE/agent.log" 2>/dev/null   # a system command that never answered
+  elif [ -n "$INVW" ] && [ $((now - ${INVW_AT:-0})) -lt 20 ]; then INVW_BAD=$(( ${INVW_BAD:-0} + 1 )); fi
+  date +%s > "$BASE/.invw_at"; inv_worker "$$" >/dev/null 2>&1 & INVW=$!; INVW_AT=$now; return 0; }
+# the stealanime reader check the worker left for the main round
+inv_old_tick(){ local m pkg f
+  for m in "$BASE"/.invold/*.path; do [ -f "$m" ] || continue; pkg=${m##*/}; pkg=${pkg%.path}; f=$(cat "$m" 2>/dev/null)
+    [ -f "$BASE/.invold/$pkg.json" ] && [ -n "$f" ] && allowed "$pkg" && inv_old_check "$pkg" "$f" "$BASE/.invold/$pkg.json"
+    rm -f "$m" "$BASE/.invold/$pkg.json"; done; return 0; }
 # ---------- captcha detection ----------
 # Roblox puts a captcha (Arkose Labs FunCaptcha) in front of an account it suspects, and the Roblox client writes that
 # challenge in its own log for this launch. The markers below are captcha-only words; plain "challenge" is not used.
@@ -3893,13 +3945,13 @@ loop(){
     clone_maint "$st"; signout_heal "$st"   # captcha unsolved too long → Standby+inform; 529 / join-error dialog → tap Coba Lagi (only while the monitor is on)
     if [ "$HTTP" = 401 ]; then
       say 'Phone session ended (password changed?). Re-joining with the start deng login...'
-      DEVICE_TOKEN=''; save_conf; ensure_linked; continue
+      : > "$BASE/.invw_hold"; DEVICE_TOKEN=''; save_conf; ensure_linked; continue
     fi
     hw_pin "$body"
     shot_cfg "$body"
     if [ "$HTTP" = 200 ] && [ "$(jq -r '.licensed' <<<"$body")" = false ]; then
       [ "${NOKEY:-0}" = 1 ] || say 'No active key on this cloud phone. Bind a key on the website (Key Panel).'
-      NOKEY=1; LAST_REV=-1
+      NOKEY=1; LAST_REV=-1; : > "$BASE/.invw_hold"   # no key: the inventory worker sends nothing either
       # no key: nothing runs, but a diagnostic report can still be asked for
       while IFS= read -r c; do [ -n "$c" ] || continue; id=$(jq -r '.id' <<<"$c"); [ -n "${SENT[$id]:-}" ] && continue
         SENT[$id]=1; printf '%s\n' "$id" >> "$BASE/taken_ids"; printf '%s\n' "$c" >&3; done < <(jq -c '.commands[]? | select(.action == "get_logs")' <<<"$body" 2>/dev/null)
@@ -3913,7 +3965,7 @@ loop(){
     if [ $((tick % 30)) = 3 ]; then termux_guard; stay_alive; fi   # Termux is never the one Android closes   # old DENG files, now and then
     if [ $((tick % 2)) = 0 ]; then key_heal; kw_tick; elif [ "$(kw_get phase)" != ok ]; then kw_tick; fi   # ~10s, ~5s while a key check runs: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
-    LT_D=${EPOCHREALTIME/[.,]/}; inv_upload; LT_E=${EPOCHREALTIME/[.,]/}       # inventory files changed in a clone -> website (every round since v1.9.0; before: every 2nd)
+    rm -f "$BASE/.invw_hold"; LT_D=${EPOCHREALTIME/[.,]/}; inv_guard; inv_old_tick; LT_E=${EPOCHREALTIME/[.,]/}       # inventory -> website: its own loop since v1.9.1 (inv_worker); the round only keeps it running
     if [ "$HTTP" = 200 ]; then ack_flush; fi
     if [ "$HTTP" = 200 ] && [ $((tick % 3)) = 1 ]; then cookie_scan_tick; fi   # check a fresh cookie upload fast, in the background
     if [ "$HTTP" = 200 ]; then
@@ -3946,7 +3998,7 @@ loop(){
       done < <(jq -c '.commands[]?' <<<"$body")
     fi
     LT_Z=${EPOCHREALTIME/[.,]/}; LT_JSON=null
-    case "$LT_0$LT_A$LT_B$LT_C$LT_D$LT_E$LT_Z" in ''|*[!0-9]*) ;; *) [ -n "$LT_0" ] && [ -n "$LT_A" ] && [ -n "$LT_B" ] && [ -n "$LT_C" ] && [ -n "$LT_Z" ] && LT_JSON="[$(( (LT_Z-LT_0)/1000 )),$(( (LT_A-LT_0)/1000 )),$(( (LT_B-LT_A)/1000 )),$(( (LT_C-LT_B)/1000 )),$(( (LT_E-LT_D)/1000 ))]";; esac
+    case "$LT_0$LT_A$LT_B$LT_C$LT_D$LT_E$LT_Z" in ''|*[!0-9]*) ;; *) [ -n "$LT_0" ] && [ -n "$LT_A" ] && [ -n "$LT_B" ] && [ -n "$LT_C" ] && [ -n "$LT_Z" ] && LT_JSON="[$(( (LT_Z-LT_0)/1000 )),$(( (LT_A-LT_0)/1000 )),$(( (LT_B-LT_A)/1000 )),$(( (LT_C-LT_B)/1000 )),$(( (LT_E-LT_D)/1000 )),$(invw_ms)]";; esac
     _w=0; while [ $_w -lt $((POLL*4)) ] && [ ! -f "$BASE/.rescan" ]; do sleep 0.25; _w=$((_w+1)); done   # a key/package save wakes the loop: new status goes out ~instantly
   done
 }
