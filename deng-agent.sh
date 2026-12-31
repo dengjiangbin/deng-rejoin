@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.31-4"
-AGENT_LABEL="v1.9.3"
+AGENT_VERSION="2026.12.31-5"
+AGENT_LABEL="v1.9.4"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -413,8 +413,13 @@ ram_release(){ local list=() p pid; if [ -n "${1:-}" ]; then list=("$1"); else l
   root "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; true" >/dev/null 2>&1; }
 probe_status(){
   local hl=''
+  # v1.9.4: where the time of building this report goes (ms), written to .pt for the main round to send along:
+  # preparing, listing what to ask, the one system question, the per-clone work (and inside it: packing each clone's
+  # entry), the phone's own numbers, the rest. Marks from the shell's clock only, so measuring costs nothing.
+  local PT0=${EPOCHREALTIME/[.,]/} PT1='' PT2='' PT3='' PT4='' PT5='' PT6='' PTA='' PTJ=0
   load_apps; exec_map
   ram_protect_all   # keep the clones safe from the low-memory killer; self-throttles, so calling it each heartbeat is fine
+  PT1=${EPOCHREALTIME/[.,]/}
   local total=${#APPS[@]} run=0 list='' item='' now pkg r mt w x y st age raw ui oom kb of ot ps idl
   # when the phone last started: a clone whose last sign of life is older than that was never opened since,
   # even if Android started its process in the background after the reboot
@@ -443,7 +448,9 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     else one+="P=$pkg F=/storage/emulated/0/Android/data/$pkg/$HB_REL A= N=; one
 "; fi
   done
+  PT2=${EPOCHREALTIME/[.,]/}
   raw=$(root "$rs$one" 2>/dev/null)
+  PT3=${EPOCHREALTIME/[.,]/}
   # idle shows after the same minutes the tool rejoins at, or 15 minutes when that is off
   idl=$(cfg_num IDLE_RJ 0); [ "$idl" -gt 0 ] && idl=$((idl*60)) || idl=300
   local mon; mon=$(mon_on)
@@ -535,12 +542,20 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="${SD_NAME:-Delta}"; exr=delta;; arceus) exn="${ARX_NAME:-Arceus X}";; esac
     nolua "$pkg" && exn='Roblox'   # the plain Roblox app: watched by its app only   # name on the sticker (the real executor); shared Delta reports as delta
     hl+="$pkg $bst $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
+    PTA=${EPOCHREALTIME/[.,]/}
     item=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" --argjson own "$([ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $own then {own:true} else {} end) + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)'); [ -z "$item" ] || list+="$item,"   # one clone that fails is left out, never the whole report
+    case "$PTA${EPOCHREALTIME/[.,]/}" in ''|*[!0-9]*) ;; *) PTJ=$(( PTJ + ${EPOCHREALTIME/[.,]/} - PTA ));; esac
   done <<< "$raw"
+  PT4=${EPOCHREALTIME/[.,]/}
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   [ -n "${BOOT_AT:-}" ] || BOOT_AT=$(boot_at)   # read once: it cannot change while this agent runs
+  local psys; psys=$(probe_sys); PT5=${EPOCHREALTIME/[.,]/}
   jq -nc --argjson c "$total" --argjson r "$run" --argjson d "$((total-run))" \
-    --argjson list "[${list%,}]" --argjson sys "$(probe_sys)" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" --argjson rjs "$(rjs_json)" --arg keyage "$(key_age)" --arg boot "${BOOT_AT:-}" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips,rjs:$rjs} + (if $keyage != "" then {keyage:($keyage|tonumber)} else {} end) + (if ($boot|test("^[0-9]+$")) then {boot:($boot|tonumber),bootv:2} else {} end)'
+    --argjson list "[${list%,}]" --argjson sys "$psys" --argjson key "$KEYINFO" --arg ver "$AGENT_VERSION" --arg verl "${AGENT_LABEL:-}" --arg tooll "$(tool_label)" --argjson cfg "$(probe_cfg)" --argjson pk "$(pk_json)" --argjson scr "$SCRX" --arg tool "$(tool_ver)" --argjson arev "${APPLIED_REV:--1}" --argjson mon "$mon" --argjson trips "$(trips_json)" --argjson rjs "$(rjs_json)" --arg keyage "$(key_age)" --arg boot "${BOOT_AT:-}" '{clones:$c,running:$r,dead:$d,list:$list,sys:$sys,key:$key,ver:$ver,verl:$verl,tool:$tool,tooll:$tooll,cfg:$cfg,pk:$pk,scr:$scr,arev:$arev,mon:$mon,trips:$trips,rjs:$rjs} + (if $keyage != "" then {keyage:($keyage|tonumber)} else {} end) + (if ($boot|test("^[0-9]+$")) then {boot:($boot|tonumber),bootv:2} else {} end)'
+  PT6=${EPOCHREALTIME/[.,]/}
+  case "$PT0$PT1$PT2$PT3$PT4$PT5$PT6" in ''|*[!0-9]*) ;; *) [ -n "$PT0" ] && [ -n "$PT1" ] && [ -n "$PT2" ] && [ -n "$PT3" ] && [ -n "$PT4" ] && [ -n "$PT5" ] && [ -n "$PT6" ] &&
+    printf '%s' "$(( (PT1-PT0)/1000 )),$(( (PT2-PT1)/1000 )),$(( (PT3-PT2)/1000 )),$(( (PT4-PT3)/1000 )),$(( PTJ/1000 )),$(( (PT5-PT4)/1000 )),$(( (PT6-PT5)/1000 )),$total" > "$BASE/.pt" 2>/dev/null;; esac
+  return 0
 }
 # Safety-net stops written by the monitor (~/.code616/trip/*.json): sent with every heartbeat for 2 hours, the website
 # tells the owner once (it remembers which ones it has seen).
@@ -3066,6 +3081,8 @@ inv_upload(){
 #   .invw_ms    how long its last look took (sent with the report)
 #   .invw_hold  the main round says: send nothing now (no key on this phone, or it is signing in again)
 invw_ms(){ local m; m=$(cat "$BASE/.invw_ms" 2>/dev/null); [[ "$m" =~ ^[0-9]+$ ]] && printf '%s' "$m" || printf 0; }
+# the report builder's own timings (probe_status writes .pt: 8 numbers), added to the round's as ",a,b,…"; nothing if absent
+pt_ms(){ local m; m=$(cat "$BASE/.pt" 2>/dev/null); [[ "$m" =~ ^[0-9]+(,[0-9]+){7}$ ]] && printf ',%s' "$m"; return 0; }
 inv_worker(){ local me="$1" id="${BASHPID:-$$}" n=0 t0 t1
   trap '' HUP; printf '%s' "$id" > "$BASE/.invw_id"
   while kill -0 "$me" 2>/dev/null && [ "$(cat "$BASE/.invw_id" 2>/dev/null)" = "$id" ]; do
@@ -4005,7 +4022,7 @@ loop(){
       done < <(jq -c '.commands[]?' <<<"$body")
     fi
     LT_Z=${EPOCHREALTIME/[.,]/}; LT_JSON=null
-    case "$LT_0$LT_A$LT_B$LT_C$LT_D$LT_E$LT_Z" in ''|*[!0-9]*) ;; *) [ -n "$LT_0" ] && [ -n "$LT_A" ] && [ -n "$LT_B" ] && [ -n "$LT_C" ] && [ -n "$LT_Z" ] && LT_JSON="[$(( (LT_Z-LT_0)/1000 )),$(( (LT_A-LT_0)/1000 )),$(( (LT_B-LT_A)/1000 )),$(( (LT_C-LT_B)/1000 )),$(( (LT_E-LT_D)/1000 )),$(invw_ms)]";; esac
+    case "$LT_0$LT_A$LT_B$LT_C$LT_D$LT_E$LT_Z" in ''|*[!0-9]*) ;; *) [ -n "$LT_0" ] && [ -n "$LT_A" ] && [ -n "$LT_B" ] && [ -n "$LT_C" ] && [ -n "$LT_Z" ] && LT_JSON="[$(( (LT_Z-LT_0)/1000 )),$(( (LT_A-LT_0)/1000 )),$(( (LT_B-LT_A)/1000 )),$(( (LT_C-LT_B)/1000 )),$(( (LT_E-LT_D)/1000 )),$(invw_ms)$(pt_ms)]";; esac
     _w=0; while [ $_w -lt $((POLL*4)) ] && [ ! -f "$BASE/.rescan" ]; do sleep 0.25; _w=$((_w+1)); done   # a key/package save wakes the loop: new status goes out ~instantly
   done
 }
