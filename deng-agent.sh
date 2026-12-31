@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.31-6"
-AGENT_LABEL="v1.9.5"
+AGENT_VERSION="2026.12.31-7"
+AGENT_LABEL="v1.9.6"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -411,6 +411,9 @@ ram_release(){ local list=() p pid; if [ -n "${1:-}" ]; then list=("$1"); else l
   done
   rm -f "$BASE/.ramprot" 2>/dev/null
   root "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; true" >/dev/null 2>&1; }
+# one clone's values (one line, 18 fields split by the unit separator) -> its entry in the report; same keys in the same
+# order as the per-clone packing it replaces (v1.9.6)
+ITEM_JQ='split("\u001f") as $r | {pkg:$r[0],name:$r[1],user:$r[2],running:($r[3]=="1"),state:$r[4],ex:$r[5],exn:$r[6],off:($r[7]=="1"),signed:($r[9]|fromjson),door:$r[10]} + (if $r[16]=="1" then {own:true} else {} end) + (if $r[8]=="1" then {hold:true} else {} end) + (if ($r[11]//"") != "" then {place:$r[11]} else {} end) + (if ($r[12]//"") != "" then {job:$r[12]} else {} end) + (if ($r[13]//"") != "" then {np:($r[13]|tonumber)} else {} end) + (if ($r[14]//"") != "" then {mp:($r[14]|tonumber)} else {} end) + (if ($r[15]//"") != "" then {priv:($r[15]=="1")} else {} end) + (if ($r[17]//"") != "" then {step:$r[17]} else {} end)'
 probe_status(){
   local hl=''
   # v1.9.4: where the time of building this report goes (ms), written to .pt for the main round to send along:
@@ -423,6 +426,7 @@ probe_status(){
   ram_protect_all   # keep the clones safe from the low-memory killer; self-throttles, so calling it each heartbeat is fine
   PT1=${EPOCHREALTIME/[.,]/}
   local total=${#APPS[@]} run=0 list='' item='' now pkg r mt w x y st age raw ui oom kb of ot ps idl
+  local rec v b_run b_off b_hold b_own; local -a recs=()
   # when the phone last started: a clone whose last sign of life is older than that was never opened since,
   # even if Android started its process in the background after the reboot
   now=$(date +%s); ui=$(( now - $(cut -d. -f1 /proc/uptime 2>/dev/null || echo "$now") ))
@@ -544,10 +548,24 @@ one(){ f=$F; [ -n "$A" ] && f=$(IFS="|"; for a in $A; do find "$a" "$a/Workspace
     local exn='' exr="${EXE[$pkg]:-}"; case "$exr" in delta) exn='Delta';; sdelta) exn="${SD_NAME:-Delta}"; exr=delta;; arceus) exn="${ARX_NAME:-Arceus X}";; esac
     nolua "$pkg" && exn='Roblox'   # the plain Roblox app: watched by its app only   # name on the sticker (the real executor); shared Delta reports as delta
     hl+="$pkg $bst $r ${ps:--} ${mt:--}"$'\n'   # health file: read by Get-key / key push (other processes)
-    PTA=${EPOCHREALTIME/[.,]/}
-    item=$(jq -nc --arg pkg "$pkg" --arg name "${pkg##*.}" --arg user "${RBX[$pkg]:-}" --argjson run "$([ "$r" = 1 ] && echo true || echo false)" --arg st "$st" --arg ex "$exr" --arg exn "$exn" --argjson off "$([ -f "$OFFD/$pkg" ] && echo true || echo false)" --argjson hold "$([ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && echo true || echo false)" --argjson signed "$(clone_signed "$pkg")" --arg door "$(door_field "$pkg")" --arg place "${PLACE[$pkg]:-}" --arg sj "$sj" --arg sn "$sn" --arg sm "$sm" --arg ss "$ss" --arg step "$STEP_X" --argjson own "$([ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && echo true || echo false)" '{pkg:$pkg,name:$name,user:$user,running:$run,state:$st,ex:$ex,exn:$exn,off:$off,signed:$signed,door:$door} + (if $own then {own:true} else {} end) + (if $hold then {hold:true} else {} end) + (if $place != "" then {place:$place} else {} end) + (if $sj != "" then {job:$sj} else {} end) + (if $sn != "" then {np:($sn|tonumber)} else {} end) + (if $sm != "" then {mp:($sm|tonumber)} else {} end) + (if $ss != "" then {priv:($ss=="1")} else {} end) + (if $step != "" then {step:$step} else {} end)'); [ -z "$item" ] || list+="$item,"   # one clone that fails is left out, never the whole report
-    case "$PTA${EPOCHREALTIME/[.,]/}" in ''|*[!0-9]*) ;; *) PTJ=$(( PTJ + ${EPOCHREALTIME/[.,]/} - PTA ));; esac
+    # v1.9.6: the entry is no longer packed here (one program start per clone: 0.3 s each, measured on 34 phones). Its
+    # values are kept as one line and all clones are packed together after the loop.
+    b_run=0; [ "$r" = 1 ] && b_run=1; b_off=0; [ -f "$OFFD/$pkg" ] && b_off=1
+    b_hold=0; [ -f "${C616_CFG%/*}/hold/$pkg" ] && [ "$mon" = true ] && b_hold=1
+    b_own=0; [ "$exr" = arceus ] && [ "$ARX_N" -gt 1 ] && b_own=1
+    rec=''; for v in "$pkg" "${pkg##*.}" "${RBX[$pkg]:-}" "$b_run" "$st" "$exr" "$exn" "$b_off" "$b_hold" "$(clone_signed "$pkg")" "$(door_field "$pkg")" "${PLACE[$pkg]:-}" "$sj" "$sn" "$sm" "$ss" "$b_own" "$STEP_X"; do
+      v=${v//[$'\n\r\037']/ }; rec+="$v"$'\037'; done
+    recs+=("${rec%$'\037'}")
   done <<< "$raw"
+  # every clone's entry in one go; if that fails for any reason, one at a time, so one bad clone is left out and never
+  # the whole report (as before v1.9.6)
+  PTA=${EPOCHREALTIME/[.,]/}
+  if [ ${#recs[@]} -gt 0 ]; then
+    item=$(printf '%s\n' "${recs[@]}" | jq -Rnc "[inputs | ($ITEM_JQ)]" 2>/dev/null)   # any bad clone makes this come out empty
+    if [ "${item:0:2}" = '[{' ] && [ "${item: -2}" = '}]' ]; then list=${item#[}; list=${list%]}
+    else list=''; for rec in "${recs[@]}"; do item=$(printf '%s\n' "$rec" | jq -Rc "$ITEM_JQ" 2>/dev/null); [ -z "$item" ] || list+="$item,"; done; fi
+  fi
+  case "$PTA${EPOCHREALTIME/[.,]/}" in ''|*[!0-9]*) ;; *) PTJ=$(( ${EPOCHREALTIME/[.,]/} - PTA ));; esac
   PT4=${EPOCHREALTIME/[.,]/}
   printf '%s' "${hl:-}" > "$BASE/.health.$$" 2>/dev/null && mv -f "$BASE/.health.$$" "$BASE/.health" 2>/dev/null
   [ -n "${BOOT_AT:-}" ] || BOOT_AT=$(boot_at)   # read once: it cannot change while this agent runs
@@ -3057,7 +3075,10 @@ inv_old_check(){ # pkg file tmpcopy
   return 0; }
 inv_upload(){
   [ ${#APPS[@]} -gt 0 ] || return 0
-  exec_map
+  # v1.9.6: the worker learns each clone's executor when it reads the clone list (every half minute), not on every look:
+  # that question was most of a look's 4 s (34 phones), and a clone's executor does not change between two lists.
+  # Anyone else calling this still asks every time.
+  if [ "${1:-}" != worker ] || [ "${INVW_MAP:-0}" != 1 ]; then exec_map; INVW_MAP=1; fi
   local cmd='' d p line mt f k tmp="$BASE/.inv.${BASHPID:-$$}" pkg code
   for p in "${APPS[@]}"; do [ "${EXE[$p]:-}" = delta ] && cmd+="stat -c '%Y|%n' '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_inv_*.json '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_cat_*.json '$EXT_ROOT/$p/files/gloop/external/Workspace'/deng_mon_*.json 2>/dev/null; "; done
   while IFS= read -r d; do [ -n "$d" ] || continue; cmd+="for w in '$d/Workspace' '$d/workspace'; do [ -d \"\$w\" ] && stat -c '%Y|%n' \"\$w\"/deng_inv_*.json \"\$w\"/deng_cat_*.json \"\$w\"/deng_mon_*.json 2>/dev/null; done; "; done < <(printf '%s\n' "$SD_DIR"; [ "$ARX_N" -gt 0 ] && arx_dirs || printf '%s\n' "$ARX_DIR")
@@ -3097,7 +3118,7 @@ inv_worker(){ local me="$1" id="${BASHPID:-$$}" n=0 t0 t1
   trap '' HUP; printf '%s' "$id" > "$BASE/.invw_id"
   while kill -0 "$me" 2>/dev/null && [ "$(cat "$BASE/.invw_id" 2>/dev/null)" = "$id" ]; do
     date +%s > "$BASE/.invw_at"
-    if [ $((n % 15)) = 0 ]; then load_conf; load_apps; fi      # settings, the site's address and the clone list, fresh every half minute
+    if [ $((n % 15)) = 0 ]; then load_conf; load_apps; INVW_MAP=0; fi      # settings, the site's address and the clone list, fresh every half minute
     n=$((n+1))
     if [ -n "$DEVICE_TOKEN" ] && [ ! -f "$BASE/.invw_hold" ]; then
       INV_FAIL=0; t0=${EPOCHREALTIME/[.,]/}; inv_upload worker; t1=${EPOCHREALTIME/[.,]/}
