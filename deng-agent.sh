@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2027.01.01-4"
-AGENT_LABEL="v2.0.0"
+AGENT_VERSION="2027.01.01-5"
+AGENT_LABEL="v2.0.1"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -1899,8 +1899,13 @@ win_auto(){ local p="$1" n='' ap='' t; allowed "$p" && win_due "$p" || return 0;
 # A fixed clone that cannot open any more (v1.8.0; the owner's litesc crashed at Roblox's first screen for five hours after
 # its fix, Dec 28). How many times it crashed since a moment: Android's own crash list, read with root.
 win_crashes(){ local p="$1" c=''
-  c=$(date -d "@${2:-0}" '+%m-%d %H:%M:%S' 2>/dev/null) || c=''
-  root "logcat -b crash -d 2>/dev/null" 2>/dev/null | tail -n 4000 | awk -v c="$c" -v p="Process: $p," 'index($0, p) && (c == "" || ($1 " " $2) >= c) { n++ } END { print n + 0 }'; }
+  # v2.0.1: the crash list carries no year, so around New Year a plain text compare counted Dec 31 crashes as "after" a
+  # Jan 1 moment and missed Jan 1 crashes after a Dec 31 one. A line later than now is last year's; no moment = all.
+  local n=''; n=$(date -d "@$(( $(date +%s) + 60 ))" '+%m-%d %H:%M:%S' 2>/dev/null) || n=''
+  if [ "${2:-0}" -gt 0 ] 2>/dev/null; then c=$(date -d "@$2" '+%m-%d %H:%M:%S' 2>/dev/null) || c=''; fi
+  root "logcat -b crash -d 2>/dev/null" 2>/dev/null | tail -n 4000 | awk -v c="$c" -v n="$n" -v p="Process: $p," 'index($0, p) { t = substr($1 " " $2, 1, 14)
+    if (c == "" || n == "") ok = (c == "" || t >= c); else if (c <= n) ok = (t >= c && t <= n); else ok = (t >= c || t <= n)
+    if (ok) k++ } END { print k + 0 }'; }
 win_reopen(){ local u=''; [ -f "$OFFD/$1" ] || [ "$(mon_on)" != true ] || { u=$(want_url "$1"); if [ -n "$u" ]; then rejoin_one "$1" "$u"; else open_one "$1"; fi; }; }
 # The build it had before the fix is put back, in place and signed in as it was, and this phone is not fixed by itself again
 # until an agent with a newer injector arrives (INJECTOR_REV). Emptying caches first was tried on the owner's phone and changed nothing.
