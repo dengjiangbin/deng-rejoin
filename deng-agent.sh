@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2027.01.01-2"
-AGENT_LABEL="v1.9.8"
+AGENT_VERSION="2027.01.01-3"
+AGENT_LABEL="v1.9.9"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -3903,6 +3903,8 @@ update_round(){ local nt=0 na=0
   return 0; }
 
 
+# how long the round waits before the next one, in quarter seconds, from the report just sent ($1): sets W_MAX
+wait_max(){ W_MAX=$((POLL*4)); case "$1" in *'"state":"opening"'*|*'"state":"joining"'*|*'"state":"rejoining"'*|*'"state":"prep"'*|*'"state":"cookie"'*|*'"state":"clearing"'*) W_MAX=6;; esac; }
 # true when a marker folder changed after the file $1 was written (the shell's own test: no process is started)
 wake_now(){ local d; for d in "$STEPD" "$OFFD" "$RJD" "${C616_CFG%/*}/opened" "${C616_CFG%/*}/cc" "${C616_CFG%/*}/hold"; do [ "$d" -nt "$1" ] && return 0; done; return 1; }
 # ---------- main loop ----------
@@ -4082,8 +4084,11 @@ loop(){
     # v1.9.7: everything DENG does to a clone (start, stop, rejoin, each step of opening it, signing it in) leaves a marker
     # file. When one of those folders changes the wait ends (after 1 s at least), so the Dashboard shows the change with the
     # next report instead of after the full wait. The sign-in answers are asked again then, too.
-    : > "$BASE/.wmark"; _w=0; _wk=0
-    while [ $_w -lt $((POLL*4)) ] && [ ! -f "$BASE/.rescan" ]; do sleep 0.25; _w=$((_w+1))
+    # v1.9.9: while a clone is on its way (opening, joining, rejoining, being prepared or signed in, cache being cleared) the
+    # next report follows after 1.5 s instead of the full wait, so the Dashboard sees it arrive in the game sooner. A clone
+    # that only waits its turn, or one that is stuck, does not shorten the wait.
+    : > "$BASE/.wmark"; _w=0; _wk=0; wait_max "$st"
+    while [ $_w -lt $W_MAX ] && [ ! -f "$BASE/.rescan" ]; do sleep 0.25; _w=$((_w+1))
       if [ $_w -ge 4 ] && wake_now "$BASE/.wmark"; then _wk=1; break; fi; done
     if [ $_wk = 1 ]; then for _p in "${!SIGNED_T[@]}"; do SIGNED_T[$_p]=0; done; fi
     #   # a key/package save wakes the loop: new status goes out ~instantly
