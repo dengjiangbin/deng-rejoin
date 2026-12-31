@@ -37,8 +37,11 @@ ok 'after 10 minutes packed is tried again' "$(tr '\n' ',' < $CALLS)" 'gz /api/d
 ok 'and the plain mark is gone' "$(ls $BASE/.inv_plain 2>/dev/null)" ''
 # 3) answers about the sign-in or the pace are not about packing
 for c in 401 403 429; do : > $CALLS; echo $c > $T/gz_code; r=$(inv_post /api/device/inv $T/b.json); ok "$c is passed on, no plain retry, no plain mark" "$r $(n_calls) $(ls $BASE/.inv_plain 2>/dev/null)" "$c 1 "; done
-# a site that is down: plain is tried and also fails; the file is tried again next look (not marked as sent)
-: > $CALLS; echo 000 > $T/gz_code; echo 000 > $T/plain_code; ok 'site down: answer passed on' "$(inv_post /api/device/inv $T/b.json)" 000
+# a site that is down, restarting or failing is not "cannot read packed": no plain retry and no plain mark (v1.9.3)
+for c in 000 500 502 503 504 404; do : > $CALLS; rm -f $BASE/.inv_plain; echo $c > $T/gz_code; r=$(inv_post /api/device/inv $T/b.json); ok "$c: passed on, one request, stays packed" "$r $(n_calls) $(ls $BASE/.inv_plain 2>/dev/null)" "$c 1 "; done
+: > $CALLS; echo 400 > $T/gz_code; echo 400 > $T/plain_code; ok 'refused packed and plain (bad data): passed on, packing is not blamed' "$(inv_post /api/device/inv $T/b.json) $(n_calls) $(ls $BASE/.inv_plain 2>/dev/null)" '400 2 '
+: > $CALLS; echo 400 > $T/gz_code; echo 200 > $T/plain_code; ok '400 (could not read it): plain at once' "$(inv_post /api/device/inv $T/b.json) $(n_calls)" '200 2'
+ok 'refused packed, taken plain: plain is remembered' "$([ -f $BASE/.inv_plain ] && echo marked)" marked
 rm -f $BASE/.inv_plain; echo 200 > $T/gz_code; echo 200 > $T/plain_code
 
 # 4) the worker

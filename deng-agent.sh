@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.31-3"
-AGENT_LABEL="v1.9.2"
+AGENT_VERSION="2026.12.31-4"
+AGENT_LABEL="v1.9.3"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -2577,19 +2577,24 @@ inv_pkg_of(){ # path -> pkg
   u=${f##*/}; u=${u#deng_inv_}; u=${u#deng_mon_}; u=${u%.json}
   for p in "${APPS[@]}"; do [ "$(user_of "$p")" = "$u" ] && { printf '%s' "$p"; return 0; }; done
   return 1; }
-# The body goes packed (gzip: a bag is many times smaller, and since v1.9.1 it is sent far more often). If the packed
-# upload is not taken (anything but 200, apart from the answers that are about the phone's sign-in or pace), the same
-# body goes plain right away, and plain stays for 10 minutes (the mark is a file: this runs inside $( ), which forgets).
-inv_post(){ local code=''
+# The body goes packed (gzip: a bag is many times smaller, and since v1.9.1 it is sent far more often). Only when the
+# site answers that it could not read the packed body (400 or 415) does the same body go plain right away, and plain
+# then stays for 10 minutes (the mark is a file: this runs inside $( ), which forgets). Any other answer is passed on and
+# the upload is simply tried again later, packed. (v1.9.2 fell back on any failure: Dec 31 a 20 s site restart put every
+# phone on plain for 10 minutes, 364 MB instead of about 30.)
+inv_post(){ local code='' pc=''
   if [ -f "$BASE/.inv_plain" ] && [ $(( $(date +%s) - $(stat -c %Y "$BASE/.inv_plain" 2>/dev/null || echo 0) )) -ge 600 ]; then rm -f "$BASE/.inv_plain"; fi
   if [ ! -f "$BASE/.inv_plain" ] && gzip -c "$2" > "$2.z" 2>/dev/null && [ -s "$2.z" ]; then
     code=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' -H 'Content-Encoding: gzip' --data-binary @"$2.z" "$SERVER$1" 2>/dev/null)
     rm -f "$2.z"
-    case "$code" in 200|401|403|429) printf '%s' "$code"; return 0;; esac
-    : > "$BASE/.inv_plain"
+    case "$code" in 400|415) ;; *) printf '%s' "${code:-000}"; return 0;; esac
   fi
   rm -f "$2.z"
-  curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$2" "$SERVER$1" 2>/dev/null; }
+  pc=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DEVICE_TOKEN" -H 'Content-Type: application/json' --data-binary @"$2" "$SERVER$1" 2>/dev/null)
+  # plain stays only when the very same body was refused packed and then taken plain: that proves packing is what this
+  # site or network cannot do. A body refused both ways is bad data, and the next upload goes packed again.
+  if [ -n "$code" ] && [ "$pc" = 200 ]; then : > "$BASE/.inv_plain"; fi
+  printf '%s' "${pc:-000}"; }
 # --- UI helpers for hands-free Quick Sign-in (read the on-screen one-time code) ---
 # dump the foreground window's view tree (the clone must be on top) and hand back the XML
 ui_dump(){ root "uiautomator dump /data/local/tmp/wd.xml >/dev/null 2>&1; cat /data/local/tmp/wd.xml 2>/dev/null; rm -f /data/local/tmp/wd.xml 2>/dev/null"; }
