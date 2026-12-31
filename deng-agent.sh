@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2026.12.30-1"
-AGENT_LABEL="v1.8.9"
+AGENT_VERSION="2026.12.31-1"
+AGENT_LABEL="v1.9.0"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -3861,6 +3861,10 @@ loop(){
   local TOOL_MT; TOOL_MT=$(stat -c %Y "$TOOL" 2>/dev/null)
   while true; do
     date +%s > "$BASE/.loop_at"
+    # How long one round takes and where the time goes (ms), sent with the next report: [round, before the report, building
+    # the report, sending it, inventory upload]. Read from the shell's own clock, so measuring costs nothing. The website
+    # uses it to see what keeps a round long (v1.9.0; a phone's report can only be as fresh as its round is short).
+    LT_0=${EPOCHREALTIME/[.,]/}; LT_D=0; LT_E=0
     load_apps
     # the Termux tool was updated: put its in-game scripts (heartbeat, inventory reader...) into every clone now, so a
     # running game loads the new ones by itself; before, that only happened at the next launch or rejoin
@@ -3879,8 +3883,11 @@ loop(){
       scan_scripts
     fi
     tick=$((tick+1))
+    LT_A=${EPOCHREALTIME/[.,]/}
     st=$(probe_status); [ -n "$st" ] || st=$(jq -nc --arg ver "$AGENT_VERSION" --arg verl "$AGENT_LABEL" --arg tool "$(tool_ver)" --arg tooll "$(tool_label)" '{clones:0,running:0,dead:0,list:[],ver:$ver,verl:$verl,tool:$tool,tooll:$tooll}')   # the report failed: say at least which version this is, so it can be updated
-    api POST /api/device/heartbeat "$(jq -nc --argjson s "$st" --argjson d "$(door_json)" '{status:$s,door:$d}')"; body=$RESP
+    LT_B=${EPOCHREALTIME/[.,]/}
+    api POST /api/device/heartbeat "$(jq -nc --argjson s "$st" --argjson d "$(door_json)" --argjson lt "${LT_JSON:-null}" '{status:$s,door:$d} + (if $lt then {lt:$lt} else {} end)')"; body=$RESP
+    LT_C=${EPOCHREALTIME/[.,]/}
     door_tick "$body"
     win_tick "$st"
     clone_maint "$st"; signout_heal "$st"   # captcha unsolved too long → Standby+inform; 529 / join-error dialog → tap Coba Lagi (only while the monitor is on)
@@ -3906,7 +3913,7 @@ loop(){
     if [ $((tick % 30)) = 3 ]; then termux_guard; stay_alive; fi   # Termux is never the one Android closes   # old DENG files, now and then
     if [ $((tick % 2)) = 0 ]; then key_heal; kw_tick; elif [ "$(kw_get phase)" != ok ]; then kw_tick; fi   # ~10s, ~5s while a key check runs: Delta threw a pushed key away -> put it back AND grab a fresh Get-key link right away
     if [ $((tick % 60)) = 7 ]; then bg_policy; sd_cleanup; fi   # unselected clones stay asleep; one Delta layout per phone
-    if [ $((tick % 2)) = 0 ]; then inv_upload; fi       # inventory files changed in a clone -> website
+    LT_D=${EPOCHREALTIME/[.,]/}; inv_upload; LT_E=${EPOCHREALTIME/[.,]/}       # inventory files changed in a clone -> website (every round since v1.9.0; before: every 2nd)
     if [ "$HTTP" = 200 ]; then ack_flush; fi
     if [ "$HTTP" = 200 ] && [ $((tick % 3)) = 1 ]; then cookie_scan_tick; fi   # check a fresh cookie upload fast, in the background
     if [ "$HTTP" = 200 ]; then
@@ -3938,6 +3945,8 @@ loop(){
         [ "$(wc -l < "$BASE/taken_ids" 2>/dev/null || echo 0)" -gt 300 ] && { tail -n 100 "$BASE/taken_ids" > "$BASE/taken_ids.t" && mv -f "$BASE/taken_ids.t" "$BASE/taken_ids"; }
       done < <(jq -c '.commands[]?' <<<"$body")
     fi
+    LT_Z=${EPOCHREALTIME/[.,]/}; LT_JSON=null
+    case "$LT_0$LT_A$LT_B$LT_C$LT_D$LT_E$LT_Z" in ''|*[!0-9]*) ;; *) [ -n "$LT_0" ] && [ -n "$LT_A" ] && [ -n "$LT_B" ] && [ -n "$LT_C" ] && [ -n "$LT_Z" ] && LT_JSON="[$(( (LT_Z-LT_0)/1000 )),$(( (LT_A-LT_0)/1000 )),$(( (LT_B-LT_A)/1000 )),$(( (LT_C-LT_B)/1000 )),$(( (LT_E-LT_D)/1000 ))]";; esac
     _w=0; while [ $_w -lt $((POLL*4)) ] && [ ! -f "$BASE/.rescan" ]; do sleep 0.25; _w=$((_w+1)); done   # a key/package save wakes the loop: new status goes out ~instantly
   done
 }
