@@ -15,8 +15,8 @@ launcher_server(){ local s="$DEFAULT_SERVER"; [ -f "$LAUNCH_DIR/server" ] && s="
 PIDFILE="$BASE/agent.pid"
 # AGENT_VERSION: internal build id for auto-update (sort -V), not shown to users.
 # AGENT_LABEL: version shown to users; bump each release.
-AGENT_VERSION="2027.01.01-5"
-AGENT_LABEL="v2.0.1"
+AGENT_VERSION="2027.01.02-1"
+AGENT_LABEL="v2.0.2"
 # Injector revision: bump ONLY when dengject's clone-build output changes (not on every agent release). A clone records
 # the rev it was built at ($BASE/door/inj/<pkg>.rev); any Start rebuilds a clone whose rev is behind, so an injector fix
 # rolls out on the next Start with no manual re-inject. rev 2 = floating A12 fix (FloatingApp$2 arg-scan).
@@ -3139,11 +3139,24 @@ inv_upload(){
 invw_ms(){ local m; m=$(cat "$BASE/.invw_ms" 2>/dev/null); [[ "$m" =~ ^[0-9]+$ ]] && printf '%s' "$m" || printf 0; }
 # the report builder's own timings (probe_status writes .pt: 8 numbers), added to the round's as ",a,b,…"; nothing if absent
 pt_ms(){ local m; m=$(cat "$BASE/.pt" 2>/dev/null); [[ "$m" =~ ^[0-9]+(,[0-9]+){7}$ ]] && printf ',%s' "$m"; return 0; }
+# v2.0.2: the worker is a copy of the agent made when it started, so its list of which account is in which clone (RBX) was
+# that moment's, for as long as it ran. A clone whose account was changed afterwards kept its OLD name there: the new
+# account's files looked like "a player not on this phone" and were never sent, so the clone had no inventory and no
+# Monitor row on the website (owner's phone, Jan 2: litesd megaluck313 -> thankyou1821). The main round writes the names
+# to rbx_users every round; the worker reads that file again every half minute, and when a name changed it forgets what
+# it has sent, so the new account's files go out on the next look even if they have not changed since.
+users_reload(){ local f="${C616_CFG%/*}/rbx_users" pkg u was now=''
+  [ -r "$f" ] || return 0
+  was=$(for pkg in "${!RBX[@]}"; do printf '%s %s\n' "$pkg" "${RBX[$pkg]}"; done | LC_ALL=C sort)
+  RBX=(); while read -r pkg u; do [[ -n "$pkg" && "$u" =~ ^[A-Za-z0-9_]{3,20}$ ]] && RBX[$pkg]=$u; done < "$f"
+  now=$(for pkg in "${!RBX[@]}"; do printf '%s %s\n' "$pkg" "${RBX[$pkg]}"; done | LC_ALL=C sort)
+  [ "$was" = "$now" ] || INV_SEEN=()
+  return 0; }
 inv_worker(){ local me="$1" id="${BASHPID:-$$}" n=0 t0 t1
   trap '' HUP; printf '%s' "$id" > "$BASE/.invw_id"
   while kill -0 "$me" 2>/dev/null && [ "$(cat "$BASE/.invw_id" 2>/dev/null)" = "$id" ]; do
     date +%s > "$BASE/.invw_at"
-    if [ $((n % 15)) = 0 ]; then load_conf; load_apps; INVW_MAP=0; fi      # settings, the site's address and the clone list, fresh every half minute
+    if [ $((n % 15)) = 0 ]; then users_reload; load_conf; load_apps; INVW_MAP=0; fi      # settings, the site's address and the clone list, fresh every half minute
     n=$((n+1))
     if [ -n "$DEVICE_TOKEN" ] && [ ! -f "$BASE/.invw_hold" ]; then
       INV_FAIL=0; t0=${EPOCHREALTIME/[.,]/}; inv_upload worker; t1=${EPOCHREALTIME/[.,]/}
