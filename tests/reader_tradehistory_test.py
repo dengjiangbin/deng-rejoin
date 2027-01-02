@@ -69,4 +69,27 @@ if 'trkHeld = true' in src:
     t('and only once', len(list(api.st().ev.values())), 1)
     api.clear(); bag['u22'] = [1047, '', 0, 9]; H7 = [('t7', 2300, [[1047, '', 0, 1]])] + H6; api.now(2300); api.track1(snap(bag, H6)); del bag['u22']; api.now(2305); api.track1(snap(bag, H7))
     t('a traded item passed on at once: received, not a catch', api.evs(), '1047::1')
+# v1.1.1: a long run of our own Trade. The tracker waits while a trade is open; the record shows only its newest 40.
+if 'for k in pairs(st.rxp) do st.rxt[k] = now end' in src:
+    def ssnap(q, th):
+        d = snap(bag, th); d['stoneQty'] = T(q); return d
+    def sums():
+        rxq = sum(e[6] for e in api.st().ev.values() if e[2] == 777 and e[10] == 1); cq = sum(e[6] for e in api.st().ev.values() if e[2] == 777 and e[10] == 0); return (rxq, cq)
+    api.clear(); HH = list(H6); api.now(3000); api.track1(ssnap({'778||0': 1}, HH)); api.now(3005); api.track1(ssnap({'778||0': 1}, HH)); api.now(3010); api.track1(ssnap({'778||0': 1}, HH))
+    tm = 3010
+    for i in range(100):
+        tm += 28; HH = ([('job%d' % i, tm, [[777, '', 0, 1]])] + HH)[:40]; api.G.DENG_RXBUSY = tm; api.now(tm); api.track1(ssnap({'778||0': 1, '777||0': i + 1}, HH))
+    t('nothing is counted while the trade runs', sums(), (0, 0))
+    tm += 400; api.G.DENG_RXBUSY = None; q = {'778||0': 1, '777||0': 105}   # 100 by trade and 5 fished meanwhile; the run ended a while ago
+    for k in range(3): api.now(tm + 5 * k); api.track1(ssnap(q, HH))
+    t('100 trades of a long run: 100 received, the 5 fished are catches', sums(), (100, 5))
+    # the reader starts in the middle of a run (an update): our own Trade's list holds what was traded before
+    api.clear(); st = api.st(); st.th = None; st.rxp = T({}); st.sq = T({'778||0': 1, '777||0': 105}); api.G.DENG_RX = T([T([777, None, 1]) for _ in range(50)])
+    tm += 100; api.G.DENG_RXBUSY = tm; api.now(tm); api.track1(ssnap({'778||0': 1, '777||0': 155}, HH))
+    for i in range(10):
+        tm += 28; HH = ([('late%d' % i, tm, [[777, '', 0, 1]])] + HH)[:40]; api.G.DENG_RXBUSY = tm; api.now(tm); api.track1(ssnap({'778||0': 1, '777||0': 156 + i}, HH))
+    tm += 30; api.G.DENG_RXBUSY = None
+    for k in range(3): api.now(tm + 5 * k); api.track1(ssnap({'778||0': 1, '777||0': 167}, HH))
+    t('started mid-run: the 50 on our list and the 10 after it are received, 2 fished are catches', sums(), (60, 2))
+    t('our list is used once', len(list(api.G.DENG_RX.values())), 0)
 print('passed %d, failed %d' % (ok, bad)); sys.exit(1 if bad else 0)
