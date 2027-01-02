@@ -1,0 +1,58 @@
+# v1.0.4 reader: received items come from the game's own trade history.  usage: python3 th_test.py tool.sh
+import sys, re, lupa
+src = open(sys.argv[1]).read()
+rx = re.search(r'local function rxTake\(st, now, th\).*?\nend\n', src, re.S); tr = re.search(r'local function track\(snap\).*?\nend\n', src, re.S); assert rx and tr
+L = lupa.LuaRuntime()
+api = L.execute('''
+local G, AREA, trkDirty, NOW = {}, { name = "Stingray Shores", src = "s" }, false, 1000
+local ST = { ev = {}, seq = 0 }
+local function trkLoad() return ST end
+local function h2(s) return s end
+local function mutOf(md) if type(md) ~= "table" then return nil, false end return md.m, md.shiny == true end
+local os = { time = function() return NOW end }
+local function num(v) return tonumber(v) end
+local function enc(t) return 'x' end
+local function writefile() end
+local SEEN_FILE = 'f'
+''' + rx.group(0) + tr.group(0) + '''
+return { track = track, st = function() return ST end, G = G, now = function(t) NOW = t end,
+  evs = function() local o = {} for i, e in ipairs(ST.ev) do o[i] = tostring(e[2]) .. ":" .. tostring(e[3]) .. ":" .. tostring(e[10]) end return table.concat(o, ",") end,
+  clear = function() ST.ev = {} end }
+''')
+T = L.table_from; ok = bad = 0
+def t(name, got, want):
+    global ok, bad
+    if got == want: ok += 1
+    else: bad += 1; print('FAIL', name, repr(got), repr(want))
+def snap(uids, th=None):
+    d = {'uids': T({k: T(v) for k, v in uids.items()}), 'items': T([])}
+    if th is not None: d['th'] = T([T([e[0], e[1], 5, 0, T([T(i) for i in e[2]])]) for e in th])
+    return T(d)
+bag = {'u1': [10, '', 0, 5], 'u2': [11, '', 0, 5]}
+H1 = [('t1', 900, [[226, '', 0, 1]])]
+# first read: the bag and the history that are there are the start
+api.now(1000); t('first read adds nothing', api.track(snap(bag, H1)), 0)
+# a catch: new item, no new history entry
+bag['u3'] = [1047, '', 0, 9]; api.now(1010); api.track(snap(bag, H1)); t('a new item with no new trade is a catch', api.evs(), '1047::0')
+# a trade brings 2 Dark Megalodon (one Duskbreaker) and the account catches one more in the same read
+api.clear(); bag.update({'u4': [1047, '', 0, 9], 'u5': [1047, 'Duskbreaker', 0, 9], 'u6': [1047, '', 0, 9]})
+H2 = [('t2', 1020, [[1047, '', 0, 1], [1047, 'Duskbreaker', 0, 1]])] + H1
+api.now(1020); api.track(snap(bag, H2))
+t('exactly what the trade brought is received, the third is a catch', sorted(api.evs().split(',')), ['1047::0', '1047::1', '1047:Duskbreaker:1'])
+# the same history again: nothing is received twice
+api.clear(); bag['u7'] = [1047, '', 0, 9]; api.now(1030); api.track(snap(bag, H2)); t('an entry counts once', api.evs(), '1047::0')
+# our own Trade's list names a trade the history already has: never counted twice
+api.clear(); api.G.DENG_RX = T([T([900, None, 1])]); bag['u8'] = [900, '', 0, 1]; bag['u9'] = [900, '', 0, 1]
+H3 = [('t3', 1040, [[900, '', 0, 1]])] + H2
+api.now(1040); api.track(snap(bag, H3)); t('history and our own list together = one received', sorted(api.evs().split(',')), ['900::0', '900::1'])
+t('our list is emptied', len(list(api.G.DENG_RX.values())), 0)
+# a received item that never shows up (passed on at once) must not turn a catch 5 minutes later into "received"
+api.clear(); H4 = [('t4', 1050, [[555, '', 0, 1]])] + H3
+api.now(1050); api.track(snap(bag, H4)); bag['u10'] = [555, '', 0, 1]; api.now(1050 + 300); api.track(snap(bag, H4)); t('an old promise expires', api.evs(), '555::0')
+# ...but one that shows up a read later is still received
+api.clear(); H5 = [('t5', 1400, [[556, '', 0, 2]])] + H4
+api.now(1400); api.track(snap(bag, H5)); bag['u11'] = [556, '', 0, 1]; bag['u12'] = [556, '', 0, 1]; bag['u13'] = [556, '', 0, 1]; api.now(1430); api.track(snap(bag, H5))
+t('a stack of 2 marks two, the third is a catch', sorted(api.evs().split(',')), ['556::0', '556::1', '556::1'])
+# no history readable (older game data): the old way still works
+api.clear(); api.G.DENG_RX = T([T([700, None, 1])]); bag['u14'] = [700, '', 0, 1]; api.now(1500); api.track(snap(bag)); t('without the history our own list still marks', api.evs(), '700::1')
+print('passed %d, failed %d' % (ok, bad)); sys.exit(1 if bad else 0)
