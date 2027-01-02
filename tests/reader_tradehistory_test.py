@@ -5,6 +5,7 @@ rx = re.search(r'local function rxTake\(st, now, th\).*?\nend\n', src, re.S); tr
 L = lupa.LuaRuntime()
 api = L.execute('''
 local G, AREA, trkDirty, NOW = {}, { name = "Stingray Shores", src = "s" }, false, 1000
+local trkHeld = false
 local ST = { ev = {}, seq = 0 }
 local function trkLoad() return ST end
 local function h2(s) return s end
@@ -15,7 +16,9 @@ local function enc(t) return 'x' end
 local function writefile() end
 local SEEN_FILE = 'f'
 ''' + rx.group(0) + tr.group(0) + '''
-return { track = track, st = function() return ST end, G = G, now = function(t) NOW = t end,
+local track0 = track
+track = function(sn) local a = track0(sn) if trkHeld ~= nil and sn.th then a = a + track0(sn) end return a end
+return { track = track, track1 = track0, held = function() return trkHeld end, st = function() return ST end, G = G, now = function(t) NOW = t end,
   evs = function() local o = {} for i, e in ipairs(ST.ev) do o[i] = tostring(e[2]) .. ":" .. tostring(e[3]) .. ":" .. tostring(e[10]) end return table.concat(o, ",") end,
   clear = function() ST.ev = {} end }
 ''')
@@ -55,4 +58,13 @@ api.now(1400); api.track(snap(bag, H5)); bag['u11'] = [556, '', 0, 1]; bag['u12'
 t('a stack of 2 marks two, the third is a catch', sorted(api.evs().split(',')), ['556::0', '556::1', '556::1'])
 # no history readable (older game data): the old way still works
 api.clear(); api.G.DENG_RX = T([T([700, None, 1])]); bag['u14'] = [700, '', 0, 1]; api.now(1500); api.track(snap(bag)); t('without the history our own list still marks', api.evs(), '700::1')
+# v1.0.5: the bag arrives a moment before its history entry: the item is held one read, then judged with the entry there
+if 'trkHeld = true' in src:
+    api.clear(); bag['u20'] = [1047, '', 0, 9]; api.now(2000); n1 = api.track1(snap(bag, H5)); t('first sight emits nothing', (n1, api.evs(), api.held()), (0, '', True))
+    H6 = [('t6', 2000, [[1047, '', 0, 1]])] + H5
+    api.now(2005); api.track1(snap(bag, H6)); t('judged on the next read, with its entry: received, at the time it was first seen', api.evs(), '1047::1')
+    t('its time is when it was first seen', api.st().ev[1][7], 2000)
+    api.clear(); bag['u21'] = [1047, '', 0, 9]; api.now(2100); api.track1(snap(bag, H6)); del bag['u21']; api.now(2105); api.track1(snap(bag, H6)); api.now(2110); api.track1(snap(bag, H6))
+    t('gone again before it was judged: nothing', api.evs(), '')
+    bag['u21'] = [1047, '', 0, 9]; api.now(2200); api.track1(snap(bag, H6)); api.now(2205); api.track1(snap(bag, H6)); t('back later: judged as new, a catch', api.evs(), '1047::0')
 print('passed %d, failed %d' % (ok, bad)); sys.exit(1 if bad else 0)
