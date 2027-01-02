@@ -109,4 +109,8 @@ if 'st.rxw' in src:
     tm = 6100
     for k in range(3): api.now(tm + 5 * k); api.track1(osnap({'900||0': 15}, {'900||0': 7}, HW))
     sh = list(api.st().sh.values()); t('stones +5, of them 3 in stacks with a first owner', (sh[4], sh[6]), (5, 3))
+if 'this fish carries a first owner' in src:
+    api.clear(); api.st().hold = T({}); bag['o_a'] = [1047, '', 0, 3.5, 1]; bag['o_b'] = [1047, '', 0, 4.5, 0]
+    api.now(7000); api.track1(snap(bag, HW)); api.now(7005); api.track1(snap(bag, HW))
+    t('a fish with a first owner is flagged, one without is not', sorted((e[5], e[12]) for e in api.st().ev.values() if e[5] in (3.5, 4.5)), [(3.5, 1), (4.5, 0)])
 print('passed %d, failed %d' % (ok, bad)); sys.exit(1 if bad else 0)
