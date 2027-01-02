@@ -113,4 +113,15 @@ if 'this fish carries a first owner' in src:
     api.clear(); api.st().hold = T({}); bag['o_a'] = [1047, '', 0, 3.5, 1]; bag['o_b'] = [1047, '', 0, 4.5, 0]
     api.now(7000); api.track1(snap(bag, HW)); api.now(7005); api.track1(snap(bag, HW))
     t('a fish with a first owner is flagged, one without is not', sorted((e[5], e[12]) for e in api.st().ev.values() if e[5] in (3.5, 4.5)), [(3.5, 1), (4.5, 0)])
+if 'decided by the stack itself' in src:
+    def stn():
+        return (sum(e[6] for e in api.st().ev.values() if e[2] == 901 and e[10] == 1), sum(e[6] for e in api.st().ev.values() if e[2] == 901 and e[10] == 0))
+    api.clear(); st = api.st(); st.sq = None; st.sqo = None; st.rxp = T({}); tm = 8000; api.G.DENG_RXBUSY = None
+    for k in range(3): api.now(tm + 5 * k); api.track1(osnap({'901||0': 10}, {'901||0': 0}, HW))
+    tm = 8100   # 1,139 arrive by trade while 4 are fished; the trade record told nothing (a run longer than its window)
+    for k in range(3): api.now(tm + 5 * k); api.track1(osnap({'901||0': 1153}, {'901||0': 1139}, HW))
+    t('stones: the stack\'s first owner decides, with nothing from the trade record', stn(), (1139, 4))
+    api.clear(); tm = 8200
+    for k in range(3): api.now(tm + 5 * k); api.track1(osnap({'901||0': 1155}, {'901||0': 1139}, HW))
+    t('stones fished later are catches', stn(), (0, 2))
 print('passed %d, failed %d' % (ok, bad)); sys.exit(1 if bad else 0)
