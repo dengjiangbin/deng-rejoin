@@ -92,4 +92,21 @@ if 'for k in pairs(st.rxp) do st.rxt[k] = now end' in src:
     for k in range(3): api.now(tm + 5 * k); api.track1(ssnap({'778||0': 1, '777||0': 167}, HH))
     t('started mid-run: the 50 on our list and the 10 after it are received, 2 fished are catches', sums(), (60, 2))
     t('our list is used once', len(list(api.G.DENG_RX.values())), 0)
+# v1.1.5 shadow: which fish is the traded one (its weight), and stones by the first owner of their stack
+if 'st.rxw' in src:
+    api.clear(); st = api.st(); st.hold = T({}); HW = [('w1', 5000, [[1047, '', 0, 1, 12.5]])] + H6[:5]
+    api.G.DENG_RXBUSY = None; api.now(5000); api.track1(snap(bag, H6[:5])); api.now(5005); api.track1(snap(bag, H6[:5])); api.clear(); api.st().rxp = T({}); api.st().rxw = T({})
+    bag['w_a'] = [1047, '', 0, 7.25]; bag['w_b'] = [1047, '', 0, 12.5]
+    api.now(5010); api.track1(snap(bag, HW)); api.now(5015); api.track1(snap(bag, HW))
+    got = sorted((e[5], e[10], e[11]) for e in api.st().ev.values() if e[2] == 1047)
+    t('caught and traded in together: the one with the record\'s weight is the received one', [(g[0], g[2]) for g in got], [(7.25, 0), (12.5, 1)])
+    t('today\'s verdict still marks one received, one caught', sorted(g[1] for g in got), [0, 1])
+    sh = list(api.st().sh.values()); t('totals: 2 new fish, 1 received today, 1 by weight', (sh[0] >= 2, sh[2] >= 1), (True, True))
+    def osnap(q, qo, th):
+        d = snap(bag, th); d['stoneQty'] = T(q); d['stoneOwn'] = T(qo); return d
+    api.clear(); st = api.st(); st.sq = None; st.sqo = None; st.sh = T([0, 0, 0, 0, 0, 0, 0, 0]); tm = 6000
+    for k in range(3): api.now(tm + 5 * k); api.track1(osnap({'900||0': 10}, {'900||0': 4}, HW))
+    tm = 6100
+    for k in range(3): api.now(tm + 5 * k); api.track1(osnap({'900||0': 15}, {'900||0': 7}, HW))
+    sh = list(api.st().sh.values()); t('stones +5, of them 3 in stacks with a first owner', (sh[4], sh[6]), (5, 3))
 print('passed %d, failed %d' % (ok, bad)); sys.exit(1 if bad else 0)
